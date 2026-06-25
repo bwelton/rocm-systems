@@ -20,8 +20,10 @@
 #include "core/concepts.hpp"
 #include "core/config.hpp"
 #include "core/constraint.hpp"
+#include "core/control/clocks/posix.hpp"
 #include "core/control/clocks/steady.hpp"
 #include "core/control/session.hpp"
+#include "core/control/trigger.hpp"
 #include "core/control/triggers/time_window.hpp"
 #include "core/cpu.hpp"
 #include "core/gpu.hpp"
@@ -86,7 +88,9 @@
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <mutex>
+#include <optional>
 #include <pthread.h>
 #include <sstream>
 #include <stdexcept>
@@ -423,18 +427,24 @@ invoke_external_resume_callbacks()
 
 using trace_window_t =
     rocprofsys::control::triggers::time_window<rocprofsys::control::clocks::steady>;
+using posix_trace_window_t =
+    rocprofsys::control::triggers::time_window<rocprofsys::control::clocks::posix>;
 
 // File-scope owners for time_window triggers. Constructed on demand inside
 // the init lambda; stopped from rocprofsys_finalize_hidden so the worker
 // threads are joined while the session is still alive.
 //
-// g_trace_window: TRACE_DELAY/DURATION (global scope - pauses everything)
+// g_trace_window / g_posix_trace_window: TRACE_DELAY/DURATION (global scope).
+// Mutually exclusive — ROCPROFSYS_TRACE_PERIOD_CLOCK_ID selects at most one
+// of clocks::steady / clocks::posix.
 // g_sampling_dur_window: SAMPLING_DURATION (sampling_only scope - pauses
-//   only sampling-tagged subscribers)
-rocprofsys::control::clocks::steady g_trace_window_clock;
-rocprofsys::control::clocks::steady g_sampling_dur_window_clock;
-std::unique_ptr<trace_window_t>     g_trace_window;
-std::unique_ptr<trace_window_t>     g_sampling_dur_window;
+//   only sampling-tagged subscribers; always wall-clock).
+rocprofsys::control::clocks::steady               g_trace_window_clock;
+rocprofsys::control::clocks::steady               g_sampling_dur_window_clock;
+std::optional<rocprofsys::control::clocks::posix> g_posix_window_clock;
+std::unique_ptr<trace_window_t>                   g_trace_window;
+std::unique_ptr<posix_trace_window_t>             g_posix_trace_window;
+std::unique_ptr<trace_window_t>                   g_sampling_dur_window;
 
 void
 stop_time_windows()
@@ -443,8 +453,9 @@ stop_time_windows()
     g_sampling_dur_window.reset();
     if(g_trace_window) g_trace_window->stop();
     g_trace_window.reset();
+    if(g_posix_trace_window) g_posix_trace_window->stop();
+    g_posix_trace_window.reset();
 }
-
 }  // namespace
 
 extern "C" void
@@ -726,9 +737,6 @@ rocprofsys_init_tooling_hidden(void)
                     std::chrono::nanoseconds{ static_cast<int64_t>(_spec.delay * 1.0e9) };
                 const auto _dur = std::chrono::nanoseconds{ static_cast<int64_t>(
                     _spec.duration * 1.0e9) };
-                g_trace_window  = std::make_unique<trace_window_t>(
-                    *session, g_trace_window_clock,
-                    trace_window_t::config{ _delay, _dur });
 
                 // Safety-net subscriber for category-traited recording paths
                 // (timemory storage, perfetto trace_events from callbacks not
@@ -745,8 +753,23 @@ rocprofsys_init_tooling_hidden(void)
                       },
                       "trace_categories" });
 
-                session->register_trigger(*g_trace_window);
-                g_trace_window->start();
+                if(constraint::get_trace_period_clock_id() == CLOCK_PROCESS_CPUTIME_ID)
+                {
+                    g_posix_window_clock.emplace(CLOCK_PROCESS_CPUTIME_ID);
+                    g_posix_trace_window = std::make_unique<posix_trace_window_t>(
+                        *session, *g_posix_window_clock,
+                        posix_trace_window_t::config{ _delay, _dur });
+                    session->register_trigger(*g_posix_trace_window);
+                    g_posix_trace_window->start();
+                }
+                else
+                {
+                    g_trace_window = std::make_unique<trace_window_t>(
+                        *session, g_trace_window_clock,
+                        trace_window_t::config{ _delay, _dur });
+                    session->register_trigger(*g_trace_window);
+                    g_trace_window->start();
+                }
             }
 
             if(const auto _samp_dur = config::get_sampling_duration(); _samp_dur > 0.0)

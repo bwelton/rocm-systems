@@ -5,8 +5,12 @@
 
 #include "core/control/clock.hpp"
 
+#include "logger/debug.hpp"
+
 #include <algorithm>
+#include <cerrno>
 #include <cstdint>
+#include <cstring>
 #include <ctime>
 #include <mutex>
 #include <thread>
@@ -43,7 +47,11 @@ public:
     [[nodiscard]] clock_time_point now() const noexcept
     {
         struct timespec ts = {};
-        clock_gettime(m_clock_id, &ts);
+        if(clock_gettime(m_clock_id, &ts) != 0)
+        {
+            LOG_WARNING("clock_gettime failed for clock id {}: {}", m_clock_id,
+                       std::strerror(errno));
+        }
         const auto ns =
             static_cast<std::int64_t>(ts.tv_sec) * 1'000'000'000LL + ts.tv_nsec;
         return clock_time_point{ clock_duration{ ns } };
@@ -51,7 +59,7 @@ public:
 
     [[nodiscard]] bool sleep_until(clock_time_point deadline)
     {
-        static constexpr std::int64_t CHUNK_NS = 1'000'000;  // 1 ms
+        static constexpr std::int64_t chunk_ns = 1'000'000;  // 1 ms
 
         while(now() < deadline)
         {
@@ -63,15 +71,20 @@ public:
             const auto remaining_ns = (deadline - now()).count();
             if(remaining_ns <= 0) break;
 
-            const auto chunk_ns = std::min(remaining_ns, CHUNK_NS);
+            const auto this_chunk_ns = std::min(remaining_ns, chunk_ns);
 
 #ifdef __linux__
-            const auto      next_ns = now().time_since_epoch().count() + chunk_ns;
+            const auto      next_ns = now().time_since_epoch().count() + this_chunk_ns;
             struct timespec ts      = { static_cast<time_t>(next_ns / 1'000'000'000LL),
                                         static_cast<long>(next_ns % 1'000'000'000LL) };
-            clock_nanosleep(m_clock_id, TIMER_ABSTIME, &ts, nullptr);
+            if(const auto rc = clock_nanosleep(m_clock_id, TIMER_ABSTIME, &ts, nullptr);
+               rc != 0 && rc != EINTR)
+            {
+                LOG_WARNING("clock_nanosleep failed for clock id {}: {}", m_clock_id,
+                           std::strerror(rc));
+            }
 #else
-            std::this_thread::sleep_for(std::chrono::nanoseconds{ chunk_ns });
+            std::this_thread::sleep_for(std::chrono::nanoseconds{ this_chunk_ns });
 #endif
         }
 
@@ -79,13 +92,13 @@ public:
         return !m_interrupted;
     }
 
-    void interrupt() noexcept
+    void interrupt()
     {
         std::scoped_lock const lk{ m_mutex };
         m_interrupted = true;
     }
 
-    void reset() noexcept
+    void reset()
     {
         std::scoped_lock const lk{ m_mutex };
         m_interrupted = false;

@@ -83,6 +83,10 @@ TEST(posix_clock_test, time_window_with_posix_clock_drives_session)
 {
     session s{};
 
+    // 20ms/40ms windows polled against a 2s timeout (100x/50x margin) -
+    // deliberately generous so the test doesn't flake under CI scheduler
+    // jitter. Don't shrink the timeout to "tighten" this; shrink the
+    // windows if faster tests are needed instead.
     posix          clk{ CLOCK_REALTIME };
     constexpr auto delay = clock_duration{ 20'000'000 };   // 20 ms
     constexpr auto dur   = clock_duration{ 40'000'000 };   // 40 ms

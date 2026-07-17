@@ -6,6 +6,7 @@
 #include "logger/debug.hpp"
 
 #include <algorithm>
+#include <cassert>
 #include <cstddef>
 #include <mutex>
 #include <string>
@@ -49,23 +50,21 @@ session::register_trigger(const trigger& trig)
 
     std::scoped_lock const lk{ m_votes_mutex };
     find_or_insert_locked(trig.name(), event_scope, trig.initial_vote());
-    m_active[static_cast<std::size_t>(event_scope)].store(resolve_locked(event_scope),
-                                                          std::memory_order_relaxed);
+    update_active_locked(event_scope);
 }
 
 void
 session::unregister_trigger(const trigger& trig)
 {
-    const auto              name        = trig.name();
-    const auto              event_scope = trig.event_scope();
-    std::scoped_lock const  lk{ m_votes_mutex };
+    const auto             name        = trig.name();
+    const auto             event_scope = trig.event_scope();
+    std::scoped_lock const lk{ m_votes_mutex };
     m_votes.erase(std::remove_if(m_votes.begin(), m_votes.end(),
                                  [name, event_scope](const vote_entry& e) {
                                      return e.name == name && e.event_scope == event_scope;
                                  }),
                   m_votes.end());
-    m_active[static_cast<std::size_t>(event_scope)].store(resolve_locked(event_scope),
-                                                          std::memory_order_relaxed);
+    update_active_locked(event_scope);
 }
 
 void
@@ -95,8 +94,9 @@ session::publish_vote(const trigger& trig, vote new_vote)
 
     const auto event_scope = trig.event_scope();
     const auto scope_idx   = static_cast<std::size_t>(event_scope);
-    bool       was_active  = false;
-    bool       now_active  = false;
+    assert(scope_idx < scope_count);
+    bool was_active = false;
+    bool now_active = false;
     {
         std::scoped_lock const lk{ m_votes_mutex };
         was_active = m_active[scope_idx].load(std::memory_order_relaxed);
@@ -128,6 +128,14 @@ session::find_or_insert_locked(std::string_view name, scope event_scope, vote v)
     return *it;
 }
 
+void
+session::update_active_locked(scope event_scope)
+{
+    const auto idx = static_cast<std::size_t>(event_scope);
+    assert(idx < scope_count);
+    m_active[idx].store(resolve_locked(event_scope), std::memory_order_relaxed);
+}
+
 // Any paused vote (within the given scope) pauses the scope. Abstain is
 // ignored. With no votes for the scope, the scope is active by default.
 bool
@@ -150,15 +158,23 @@ session::is_active_excluding_trigger(std::string_view name, scope event_scope) c
         });
 }
 
+namespace
+{
+bool
+listens_to(const subscriber& sub, scope event_scope)
+{
+    return std::find(sub.scopes.begin(), sub.scopes.end(), event_scope) !=
+           sub.scopes.end();
+}
+}  // namespace
+
 void
 session::notify_pause(scope event_scope)
 {
     std::scoped_lock const lk{ m_subscribers_mutex };
     for(const auto& sub : m_subscribers)
     {
-        const bool listens = std::find(sub.scopes.begin(), sub.scopes.end(),
-                                       event_scope) != sub.scopes.end();
-        if(!listens) continue;
+        if(!listens_to(sub, event_scope)) continue;
         LOG_DEBUG("session: pausing subscriber '{}'", sub.name);
         if(sub.on_pause) sub.on_pause();
     }
@@ -170,9 +186,13 @@ session::notify_resume(scope event_scope)
     std::scoped_lock const lk{ m_subscribers_mutex };
     for(const auto& sub : m_subscribers)
     {
-        const bool listens = std::find(sub.scopes.begin(), sub.scopes.end(),
-                                       event_scope) != sub.scopes.end();
-        if(!listens) continue;
+        if(!listens_to(sub, event_scope)) continue;
+        // One scope clearing must not resume a subscriber that another of
+        // its scopes is still pausing - only fire once every scope it
+        // listens to is active.
+        const bool all_active = std::all_of(
+            sub.scopes.begin(), sub.scopes.end(), [this](scope s) { return is_active(s); });
+        if(!all_active) continue;
         LOG_DEBUG("session: resuming subscriber '{}'", sub.name);
         if(sub.on_resume) sub.on_resume();
     }

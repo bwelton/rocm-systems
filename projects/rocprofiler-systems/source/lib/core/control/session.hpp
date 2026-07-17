@@ -8,6 +8,7 @@
 
 #include <array>
 #include <atomic>
+#include <cassert>
 #include <cstddef>
 #include <mutex>
 #include <string_view>
@@ -40,6 +41,9 @@ public:
     /// Called by triggers when their vote changes. Recomputes the resolved
     /// state for the trigger's scope (any-paused-wins) and fires pause/resume
     /// on subscribers whose `scopes` contains that scope, only on transitions.
+    /// A subscriber listening to multiple scopes is only resumed once every
+    /// scope it listens to is active — one scope clearing must not resume a
+    /// subscriber that another of its scopes is still pausing.
     void publish_vote(const trigger& trig, vote new_vote);
 
     /// If any scope is currently paused, fire pause once on each subscriber
@@ -50,6 +54,7 @@ public:
 
     [[nodiscard]] bool is_active(scope event_scope = scope::global) const noexcept
     {
+        assert(static_cast<std::size_t>(event_scope) < scope_count);
         return m_active[static_cast<std::size_t>(event_scope)].load(
             std::memory_order_relaxed);
     }
@@ -74,6 +79,7 @@ private:
     [[nodiscard]] bool resolve_locked(scope event_scope) const noexcept;
     vote_entry&        find_or_insert_locked(std::string_view name, scope event_scope,
                                              vote v);
+    void               update_active_locked(scope event_scope);
     void               notify_pause(scope event_scope);
     void               notify_resume(scope event_scope);
 };

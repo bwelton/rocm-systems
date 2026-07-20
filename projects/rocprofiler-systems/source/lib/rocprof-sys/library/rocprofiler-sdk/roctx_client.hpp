@@ -17,6 +17,11 @@
 #include <string>
 #include <vector>
 
+// Forward-declared solely so roctx_client can grant it friendship below; only
+// ever defined in test_roctx_client.cpp, to drive handle_marker_core_enter()/
+// handle_marker_core_exit() directly.
+class roctx_marker_gating_test;
+
 namespace rocprofsys
 {
 namespace rocprofiler_sdk
@@ -49,6 +54,11 @@ public:
     control::triggers::roctx&                get_trigger() const { return *m_trigger; }
 
 private:
+    // Grants test-only access to handle_marker_core_enter()/handle_marker_core_exit(),
+    // which otherwise are only reachable through the real rocprofiler-sdk callback
+    // registration in configure_services().
+    friend class ::roctx_marker_gating_test;
+
     struct marker_range_entry
     {
         tim::hash_value_t       hash;

@@ -27,7 +27,7 @@ using time_window_t = rocprofsys::control::triggers::time_window<posix>;
 bool
 wait_until_active(session& s, bool expected)
 {
-    constexpr auto timeout = std::chrono::seconds{ 2 };
+    constexpr auto timeout  = std::chrono::seconds{ 2 };
     const auto     deadline = std::chrono::steady_clock::now() + timeout;
     while(s.is_active() != expected)
     {
@@ -88,8 +88,8 @@ TEST(posix_clock_test, time_window_with_posix_clock_drives_session)
     // jitter. Don't shrink the timeout to "tighten" this; shrink the
     // windows if faster tests are needed instead.
     posix          clk{ CLOCK_REALTIME };
-    constexpr auto delay = clock_duration{ 20'000'000 };   // 20 ms
-    constexpr auto dur   = clock_duration{ 40'000'000 };   // 40 ms
+    constexpr auto delay = clock_duration{ 20'000'000 };  // 20 ms
+    constexpr auto dur   = clock_duration{ 40'000'000 };  // 40 ms
     time_window_t  tw{ s, clk, time_window_t::config{ delay, dur } };
     s.register_trigger(tw);
 

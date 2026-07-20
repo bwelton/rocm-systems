@@ -20,7 +20,7 @@ namespace constraint
 {
 spec
 parse_trace_period_entry(std::string_view entry, double default_delay,
-                        double default_duration)
+                         double default_duration)
 {
     const auto _parts = rocprofsys::delimit(std::string{ entry }, ":");
     spec       _s{ default_delay, default_duration, 1 };
@@ -49,9 +49,9 @@ parse_trace_period_clock_id(std::string_view clock_id_str)
     // clocks::steady.
     if(clock_id_str == "cputime") return CLOCK_PROCESS_CPUTIME_ID;
     if(clock_id_str == "realtime") return CLOCK_REALTIME;
-    throw std::runtime_error(fmt::format(
-        "Unknown {}: '{}'. Valid choices: realtime, cputime",
-        env_vars::TRACE_PERIOD_CLOCK_ID, clock_id_str));
+    throw std::runtime_error(
+        fmt::format("Unknown {}: '{}'. Valid choices: realtime, cputime",
+                    env_vars::TRACE_PERIOD_CLOCK_ID, clock_id_str));
 }
 
 std::vector<spec>

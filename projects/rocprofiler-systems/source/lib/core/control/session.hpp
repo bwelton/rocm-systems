@@ -77,10 +77,9 @@ private:
     std::mutex         m_notify_mutex;
 
     [[nodiscard]] bool resolve_locked(scope event_scope) const noexcept;
-    vote_entry&        find_or_insert_locked(std::string_view name, scope event_scope,
-                                             vote v);
-    void               update_active_locked(scope event_scope);
-    void               notify_pause(scope event_scope);
-    void               notify_resume(scope event_scope);
+    vote_entry& find_or_insert_locked(std::string_view name, scope event_scope, vote v);
+    void        update_active_locked(scope event_scope);
+    void        notify_pause(scope event_scope);
+    void        notify_resume(scope event_scope);
 };
 }  // namespace rocprofsys::control

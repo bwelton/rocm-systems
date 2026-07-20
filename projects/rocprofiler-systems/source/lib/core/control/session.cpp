@@ -61,7 +61,8 @@ session::unregister_trigger(const trigger& trig)
     std::scoped_lock const lk{ m_votes_mutex };
     m_votes.erase(std::remove_if(m_votes.begin(), m_votes.end(),
                                  [name, event_scope](const vote_entry& e) {
-                                     return e.name == name && e.event_scope == event_scope;
+                                     return e.name == name &&
+                                            e.event_scope == event_scope;
                                  }),
                   m_votes.end());
     update_active_locked(event_scope);
@@ -148,14 +149,15 @@ session::resolve_locked(scope event_scope) const noexcept
 }
 
 bool
-session::is_active_excluding_trigger(std::string_view name, scope event_scope) const noexcept
+session::is_active_excluding_trigger(std::string_view name,
+                                     scope            event_scope) const noexcept
 {
     std::scoped_lock const lk{ m_votes_mutex };
-    return std::none_of(
-        m_votes.begin(), m_votes.end(), [name, event_scope](const vote_entry& e) {
-            return e.event_scope == event_scope && e.name != name &&
-                   e.current_vote == vote::paused;
-        });
+    return std::none_of(m_votes.begin(), m_votes.end(),
+                        [name, event_scope](const vote_entry& e) {
+                            return e.event_scope == event_scope && e.name != name &&
+                                   e.current_vote == vote::paused;
+                        });
 }
 
 namespace
@@ -190,8 +192,8 @@ session::notify_resume(scope event_scope)
         // One scope clearing must not resume a subscriber that another of
         // its scopes is still pausing - only fire once every scope it
         // listens to is active.
-        const bool all_active = std::all_of(
-            sub.scopes.begin(), sub.scopes.end(), [this](scope s) { return is_active(s); });
+        const bool all_active = std::all_of(sub.scopes.begin(), sub.scopes.end(),
+                                            [this](scope s) { return is_active(s); });
         if(!all_active) continue;
         LOG_DEBUG("session: resuming subscriber '{}'", sub.name);
         if(sub.on_resume) sub.on_resume();

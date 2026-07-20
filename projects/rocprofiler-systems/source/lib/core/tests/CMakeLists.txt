@@ -83,5 +83,6 @@ target_link_libraries(
 )
 
 target_include_directories(
-    constraint-tests PRIVATE ${PROJECT_SOURCE_DIR}/source/lib ${CMAKE_BINARY_DIR}/source/lib/
+    constraint-tests
+    PRIVATE ${PROJECT_SOURCE_DIR}/source/lib ${CMAKE_BINARY_DIR}/source/lib/
 )

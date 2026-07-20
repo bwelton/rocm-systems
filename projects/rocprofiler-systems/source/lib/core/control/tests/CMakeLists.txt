@@ -12,7 +12,8 @@ target_link_libraries(
 )
 
 target_include_directories(
-    control-posix-clock-tests PRIVATE ${PROJECT_SOURCE_DIR}/source/lib
+    control-posix-clock-tests
+    PRIVATE ${PROJECT_SOURCE_DIR}/source/lib
 )
 
 add_library(control-session-scope-tests OBJECT test_session_scope.cpp)
@@ -26,5 +27,6 @@ target_link_libraries(
 )
 
 target_include_directories(
-    control-session-scope-tests PRIVATE ${PROJECT_SOURCE_DIR}/source/lib
+    control-session-scope-tests
+    PRIVATE ${PROJECT_SOURCE_DIR}/source/lib
 )

@@ -30,7 +30,7 @@ public:
     {}
 
     [[nodiscard]] std::string_view name() const noexcept override { return m_name; }
-    [[nodiscard]] vote initial_vote() const noexcept override { return m_initial; }
+    [[nodiscard]] vote  initial_vote() const noexcept override { return m_initial; }
     [[nodiscard]] scope event_scope() const noexcept override { return m_scope; }
 
 private:
@@ -59,8 +59,10 @@ TEST_F(session_scope_test, subscriber_not_resumed_while_a_listened_scope_is_stil
 
     int resume_count = 0;
     int pause_count  = 0;
-    s.subscribe({ [&pause_count]() { ++pause_count; }, [&resume_count]() { ++resume_count; },
-                 "scoped_sub", { scope::global, scope::sampling_only } });
+    s.subscribe({ [&pause_count]() { ++pause_count; },
+                  [&resume_count]() { ++resume_count; },
+                  "scoped_sub",
+                  { scope::global, scope::sampling_only } });
 
     // Both scopes paused initially - resuming just the global scope must not
     // fire the subscriber's on_resume, since sampling_only is still paused.
@@ -82,8 +84,10 @@ TEST_F(session_scope_test, subscriber_paused_immediately_when_any_listened_scope
     s.register_trigger(sampling_trigger);
 
     int pause_count = 0;
-    s.subscribe({ [&pause_count]() { ++pause_count; }, []() {}, "scoped_sub",
-                 { scope::global, scope::sampling_only } });
+    s.subscribe({ [&pause_count]() { ++pause_count; },
+                  []() {},
+                  "scoped_sub",
+                  { scope::global, scope::sampling_only } });
 
     s.publish_vote(sampling_trigger, vote::paused);
     EXPECT_EQ(pause_count, 1) << "any listened scope pausing must pause the subscriber";
@@ -100,7 +104,7 @@ TEST_F(session_scope_test, single_scope_subscriber_unaffected_by_other_scope)
     int pause_count  = 0;
     int resume_count = 0;
     s.subscribe({ [&pause_count]() { ++pause_count; },
-                 [&resume_count]() { ++resume_count; }, "global_only_sub" });
+                  [&resume_count]() { ++resume_count; }, "global_only_sub" });
 
     s.publish_vote(sampling_trigger, vote::paused);
     s.publish_vote(sampling_trigger, vote::active);

@@ -42,7 +42,7 @@ struct spec
 /// falling back to @p default_delay / @p default_duration for missing fields.
 [[nodiscard]] spec
 parse_trace_period_entry(std::string_view entry, double default_delay,
-                        double default_duration);
+                         double default_duration);
 
 /// Parses the full ROCPROFSYS_TRACE_PERIODS value (a space/semicolon/tab/
 /// newline-separated list of entries) into individual specs.

@@ -50,7 +50,7 @@ public:
         if(clock_gettime(m_clock_id, &ts) != 0)
         {
             LOG_WARNING("clock_gettime failed for clock id {}: {}", m_clock_id,
-                       std::strerror(errno));
+                        std::strerror(errno));
         }
         const auto ns =
             static_cast<std::int64_t>(ts.tv_sec) * 1'000'000'000LL + ts.tv_nsec;
@@ -81,7 +81,7 @@ public:
                rc != 0 && rc != EINTR)
             {
                 LOG_WARNING("clock_nanosleep failed for clock id {}: {}", m_clock_id,
-                           std::strerror(rc));
+                            std::strerror(rc));
             }
 #else
             std::this_thread::sleep_for(std::chrono::nanoseconds{ this_chunk_ns });

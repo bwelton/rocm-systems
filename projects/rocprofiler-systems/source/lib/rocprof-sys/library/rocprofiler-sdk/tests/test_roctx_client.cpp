@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "core/control/session.hpp"
+#include "core/control/trigger.hpp"
 #include "rocprof-sys/library/rocprofiler-sdk/roctx_client.hpp"
 
 #include "core/trace_cache/metadata_registry.hpp"
@@ -9,6 +10,7 @@
 
 #include <rocprofiler-sdk/callback_tracing.h>
 #include <rocprofiler-sdk/fwd.h>
+#include <rocprofiler-sdk/marker/api_id.h>
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -103,11 +105,11 @@ TEST_F(roctx_client_test, constructor_creates_controller)
 {
     using namespace rocprofsys::rocprofiler_sdk;
 
-    const roctx_client_config config{ .pause_resume_enabled = true,
-                                       .use_perfetto = true,
-                                       .use_timemory = true,
-                                       .perfetto_annotations = false,
-                                       .selected_trace_regions = "TestRegion" };
+    const roctx_client_config        config{ .pause_resume_enabled   = true,
+                                             .use_perfetto           = true,
+                                             .use_timemory           = true,
+                                             .perfetto_annotations   = false,
+                                             .selected_trace_regions = "TestRegion" };
     roctx_client<mock_marker_policy> client(config);
     EXPECT_NE(client.get_session(), nullptr);
 }
@@ -116,11 +118,11 @@ TEST_F(roctx_client_test, constructor_without_region_filter)
 {
     using namespace rocprofsys::rocprofiler_sdk;
 
-    const roctx_client_config config{ .pause_resume_enabled = true,
-                                       .use_perfetto = true,
-                                       .use_timemory = true,
-                                       .perfetto_annotations = false,
-                                       .selected_trace_regions = "" };
+    const roctx_client_config        config{ .pause_resume_enabled   = true,
+                                             .use_perfetto           = true,
+                                             .use_timemory           = true,
+                                             .perfetto_annotations   = false,
+                                             .selected_trace_regions = "" };
     roctx_client<mock_marker_policy> client(config);
     EXPECT_NE(client.get_session(), nullptr);
     EXPECT_FALSE(client.get_trigger().filter_active());
@@ -130,11 +132,11 @@ TEST_F(roctx_client_test, constructor_with_region_filter)
 {
     using namespace rocprofsys::rocprofiler_sdk;
 
-    const roctx_client_config config{ .pause_resume_enabled = true,
-                                       .use_perfetto = true,
-                                       .use_timemory = true,
-                                       .perfetto_annotations = false,
-                                       .selected_trace_regions = "Region 1" };
+    const roctx_client_config        config{ .pause_resume_enabled   = true,
+                                             .use_perfetto           = true,
+                                             .use_timemory           = true,
+                                             .perfetto_annotations   = false,
+                                             .selected_trace_regions = "Region 1" };
     roctx_client<mock_marker_policy> client(config);
     EXPECT_TRUE(client.get_trigger().filter_active());
 }
@@ -143,11 +145,11 @@ TEST_F(roctx_client_test, should_write_no_filter)
 {
     using namespace rocprofsys::rocprofiler_sdk;
 
-    const roctx_client_config config{ .pause_resume_enabled = true,
-                                       .use_perfetto = true,
-                                       .use_timemory = true,
-                                       .perfetto_annotations = false,
-                                       .selected_trace_regions = "" };
+    const roctx_client_config        config{ .pause_resume_enabled   = true,
+                                             .use_perfetto           = true,
+                                             .use_timemory           = true,
+                                             .perfetto_annotations   = false,
+                                             .selected_trace_regions = "" };
     roctx_client<mock_marker_policy> client(config);
     EXPECT_TRUE(client.get_trigger().should_write_markers());
 }
@@ -156,11 +158,11 @@ TEST_F(roctx_client_test, should_write_with_filter_not_in_region)
 {
     using namespace rocprofsys::rocprofiler_sdk;
 
-    const roctx_client_config config{ .pause_resume_enabled = true,
-                                       .use_perfetto = true,
-                                       .use_timemory = true,
-                                       .perfetto_annotations = false,
-                                       .selected_trace_regions = "Region 1" };
+    const roctx_client_config        config{ .pause_resume_enabled   = true,
+                                             .use_perfetto           = true,
+                                             .use_timemory           = true,
+                                             .perfetto_annotations   = false,
+                                             .selected_trace_regions = "Region 1" };
     roctx_client<mock_marker_policy> client(config);
     EXPECT_FALSE(client.get_trigger().should_write_markers());
 }
@@ -189,11 +191,11 @@ protected:
     /// so trigger.should_write_markers() purely reflects the trigger state.
     std::unique_ptr<roctx_client_t> make_client(const std::string& regions)
     {
-        const roctx_config_t config{ .pause_resume_enabled = true,
-                                  .use_perfetto = false,
-                                  .use_timemory = false,
-                                  .perfetto_annotations = false,
-                                  .selected_trace_regions = regions };
+        const roctx_config_t config{ .pause_resume_enabled   = true,
+                                     .use_perfetto           = false,
+                                     .use_timemory           = false,
+                                     .perfetto_annotations   = false,
+                                     .selected_trace_regions = regions };
         auto                 client = std::make_unique<roctx_client_t>(config);
 
         auto ctrl = client->get_session();
@@ -737,10 +739,10 @@ protected:
     std::unique_ptr<roctx_client_t> make_client(const std::string& regions)
     {
         const roctx_config_t config{ .pause_resume_enabled   = true,
-                                      .use_perfetto           = false,
-                                      .use_timemory           = false,
-                                      .perfetto_annotations   = false,
-                                      .selected_trace_regions = regions };
+                                     .use_perfetto           = false,
+                                     .use_timemory           = false,
+                                     .perfetto_annotations   = false,
+                                     .selected_trace_regions = regions };
         auto                 client = std::make_unique<roctx_client_t>(config);
 
         auto ctrl = client->get_session();
@@ -848,4 +850,97 @@ TEST_F(roctx_push_pop_region_test, push_pop_no_filter_always_active)
 
     client->get_trigger().on_range_stop(k_push_id);
     EXPECT_TRUE(client->get_trigger().should_write_markers());
+}
+
+// ============================================================================
+// roctx_client::should_write() — the single gating decision every marker path
+// (roctxMarkA, roctxRangeStartA, roctxRangePushA, default) is meant to use
+// consistently. Accessed via a friend declaration in roctx_client.hpp since
+// it's private.
+//
+// NOTE: this covers the helper's own correctness (it ANDs the trigger's own
+// decision with the session's other-trigger state), but NOT whether every
+// individual marker-handling call site actually calls it — that consistency
+// is enforced by code review, not a test, since handle_marker_core_enter()/
+// handle_marker_core_exit() are defined out-of-line in roctx_client.cpp and
+// only explicitly instantiated for default_marker_policy (real timemory/
+// perfetto calls), not the mockable policy every other test in this file
+// uses. Driving them under test would require moving both methods into the
+// header as inline template definitions - a real production-code structural
+// change, deliberately not made for this regression test alone.
+// ============================================================================
+
+class roctx_marker_gating_test : public mock_cleanup_base
+{
+protected:
+    using roctx_client_t = rocprofsys::rocprofiler_sdk::roctx_client<mock_marker_policy>;
+    using roctx_config_t = rocprofsys::rocprofiler_sdk::roctx_client_config;
+
+    // Independent trigger used to pause the session without touching the
+    // roctx trigger itself — reproduces "some other trigger (e.g. the
+    // time_window trigger) has paused the global scope".
+    class other_trigger : public rocprofsys::control::trigger
+    {
+    public:
+        [[nodiscard]] std::string_view name() const noexcept override { return "other"; }
+        [[nodiscard]] rocprofsys::control::vote initial_vote() const noexcept override
+        {
+            return rocprofsys::control::vote::active;
+        }
+    };
+
+    std::unique_ptr<roctx_client_t> make_client(const std::string& regions = "")
+    {
+        const roctx_config_t config{ .pause_resume_enabled   = false,
+                                     .use_perfetto           = false,
+                                     .use_timemory           = false,
+                                     .perfetto_annotations   = false,
+                                     .selected_trace_regions = regions };
+        return std::make_unique<roctx_client_t>(config);
+    }
+
+    // Friendship is granted to roctx_marker_gating_test itself, not to the
+    // per-TEST_F subclasses GTest generates - route the private-method call
+    // through a member function defined here so it executes in a context
+    // the friend declaration actually covers.
+    static bool query_should_write(const roctx_client_t& client)
+    {
+        return client.should_write();
+    }
+
+    other_trigger m_other_trigger;
+};
+
+TEST_F(roctx_marker_gating_test, should_write_true_when_session_fully_active)
+{
+    auto client = make_client();
+    EXPECT_TRUE(query_should_write(*client));
+}
+
+TEST_F(roctx_marker_gating_test, should_write_false_when_session_paused_by_other_trigger)
+{
+    auto client  = make_client();
+    auto session = client->get_session();
+
+    session->register_trigger(m_other_trigger);
+    session->publish_vote(m_other_trigger, rocprofsys::control::vote::paused);
+
+    ASSERT_TRUE(client->get_trigger().should_write_markers())
+        << "the roctx trigger itself has no filter and is not paused - only the "
+           "unrelated 'other' trigger is pausing the session";
+
+    EXPECT_FALSE(query_should_write(*client))
+        << "should_write() must respect other triggers' votes, not just its own";
+}
+
+TEST_F(roctx_marker_gating_test,
+       should_write_false_when_own_trigger_has_no_matching_region_active)
+{
+    auto client = make_client("Region1");
+
+    ASSERT_FALSE(client->get_trigger().should_write_markers())
+        << "a region filter is configured but no matching region is active yet";
+
+    EXPECT_FALSE(query_should_write(*client))
+        << "should_write() must also respect the trigger's own filtering decision";
 }

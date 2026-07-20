@@ -468,21 +468,13 @@ start_time_window(
     out->start();
 }
 
-// File-scope owners for time_window triggers. Constructed on demand inside
-// the init lambda; stopped from rocprofsys_finalize_hidden so the worker
-// threads are joined while the session is still alive. Like the rest of
-// this file's init/finalize globals (e.g. g_roctx_client), read/write
-// access relies on rocprofsys_init_tooling_hidden and
-// rocprofsys_finalize_hidden never running concurrently on different
-// threads - there is no additional lock guarding these specifically.
-//
-// g_trace_window / g_posix_trace_window: TRACE_DELAY/DURATION (global scope).
-// Mutually exclusive — ROCPROFSYS_TRACE_PERIOD_CLOCK_ID selects at most one
-// of clocks::steady / clocks::posix. g_posix_trace_window holds a reference
-// to g_posix_window_clock, so declaration order below (clock before window)
-// must be preserved to keep static-destruction order safe.
-// g_sampling_dur_window: SAMPLING_DURATION (sampling_only scope - pauses
-//   only sampling-tagged subscribers; always wall-clock).
+// File-scope owners for time_window triggers, stopped from
+// rocprofsys_finalize_hidden. No lock guards these - like this file's other
+// init/finalize globals, safe only because init/finalize never run
+// concurrently. g_trace_window/g_posix_trace_window are mutually exclusive
+// (ROCPROFSYS_TRACE_PERIOD_CLOCK_ID picks one); g_posix_trace_window
+// references g_posix_window_clock, so declaration order below must stay
+// clock-before-window for safe static destruction.
 rocprofsys::control::clocks::steady               g_trace_window_clock;
 rocprofsys::control::clocks::steady               g_sampling_dur_window_clock;
 std::optional<rocprofsys::control::clocks::posix> g_posix_window_clock;

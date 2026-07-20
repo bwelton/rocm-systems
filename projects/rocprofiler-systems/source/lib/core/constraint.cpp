@@ -43,10 +43,6 @@ parse_trace_periods(std::string_view periods, double default_delay,
 clockid_t
 parse_trace_period_clock_id(std::string_view clock_id_str)
 {
-    // "cputime" routes delay/duration scheduling to
-    // clocks::posix(CLOCK_PROCESS_CPUTIME_ID) so windows tick in process CPU
-    // time rather than wall-clock time; "realtime" (the default) uses
-    // clocks::steady.
     if(clock_id_str == "cputime") return CLOCK_PROCESS_CPUTIME_ID;
     if(clock_id_str == "realtime") return CLOCK_REALTIME;
     throw std::runtime_error(

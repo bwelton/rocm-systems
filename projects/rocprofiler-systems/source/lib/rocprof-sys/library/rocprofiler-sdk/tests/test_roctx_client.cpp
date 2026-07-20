@@ -853,21 +853,14 @@ TEST_F(roctx_push_pop_region_test, push_pop_no_filter_always_active)
 }
 
 // ============================================================================
-// roctx_client::should_write() — the single gating decision every marker path
-// (roctxMarkA, roctxRangeStartA, roctxRangePushA, default) is meant to use
-// consistently. Accessed via a friend declaration in roctx_client.hpp since
-// it's private.
+// roctx_client::should_write() — the gating decision every marker-write path
+// is meant to use consistently. Accessed via a friend declaration in
+// roctx_client.hpp since it's private.
 //
-// NOTE: this covers the helper's own correctness (it ANDs the trigger's own
-// decision with the session's other-trigger state), but NOT whether every
-// individual marker-handling call site actually calls it — that consistency
-// is enforced by code review, not a test, since handle_marker_core_enter()/
-// handle_marker_core_exit() are defined out-of-line in roctx_client.cpp and
-// only explicitly instantiated for default_marker_policy (real timemory/
-// perfetto calls), not the mockable policy every other test in this file
-// uses. Driving them under test would require moving both methods into the
-// header as inline template definitions - a real production-code structural
-// change, deliberately not made for this regression test alone.
+// Covers should_write()'s own correctness, not whether every marker-handling
+// call site actually calls it (handle_marker_core_enter()/_exit() can't be
+// driven under test without moving them out of roctx_client.cpp, where only
+// default_marker_policy is explicitly instantiated).
 // ============================================================================
 
 class roctx_marker_gating_test : public mock_cleanup_base

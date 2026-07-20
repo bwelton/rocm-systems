@@ -104,8 +104,6 @@ public:
         m_interrupted = false;
     }
 
-    [[nodiscard]] clockid_t clock_id() const noexcept { return m_clock_id; }
-
 private:
     clockid_t  m_clock_id;
     std::mutex m_mutex;

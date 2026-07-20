@@ -189,9 +189,6 @@ session::notify_resume(scope event_scope)
     for(const auto& sub : m_subscribers)
     {
         if(!listens_to(sub, event_scope)) continue;
-        // One scope clearing must not resume a subscriber that another of
-        // its scopes is still pausing - only fire once every scope it
-        // listens to is active.
         const bool all_active = std::all_of(sub.scopes.begin(), sub.scopes.end(),
                                             [this](scope s) { return is_active(s); });
         if(!all_active) continue;

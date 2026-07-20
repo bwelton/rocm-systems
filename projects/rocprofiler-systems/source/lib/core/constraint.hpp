@@ -50,17 +50,16 @@ parse_trace_period_entry(std::string_view entry, double default_delay,
 parse_trace_periods(std::string_view periods, double default_delay,
                     double default_duration);
 
-/// Maps a ROCPROFSYS_TRACE_PERIOD_CLOCK_ID value to its POSIX clock id.
-/// Throws std::runtime_error for any value other than "realtime"/"cputime".
+/// Maps "realtime"/"cputime" (see @file) to its POSIX clock id.
+/// Throws std::runtime_error for any other value.
 [[nodiscard]] clockid_t
 parse_trace_period_clock_id(std::string_view clock_id_str);
 
 std::vector<spec>
 get_trace_specs();
 
-/// Returns CLOCK_PROCESS_CPUTIME_ID when ROCPROFSYS_TRACE_PERIOD_CLOCK_ID is
-/// "cputime", CLOCK_REALTIME (routed to clocks::steady) when it's "realtime"
-/// or unset. Throws std::runtime_error for any other value.
+/// Reads ROCPROFSYS_TRACE_PERIOD_CLOCK_ID and maps it via
+/// parse_trace_period_clock_id(), defaulting to "realtime" if unset.
 [[nodiscard]] clockid_t
 get_trace_period_clock_id();
 }  // namespace constraint

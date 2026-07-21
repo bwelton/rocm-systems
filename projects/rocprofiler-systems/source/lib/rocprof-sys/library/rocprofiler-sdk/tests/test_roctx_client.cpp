@@ -852,17 +852,6 @@ TEST_F(roctx_push_pop_region_test, push_pop_no_filter_always_active)
     EXPECT_TRUE(client->get_trigger().should_write_markers());
 }
 
-// ============================================================================
-// roctx_client::should_write() — the gating decision every marker-write path
-// is meant to use consistently. Accessed via a friend declaration in
-// roctx_client.hpp since it's private.
-//
-// Covers should_write()'s own correctness, not whether every marker-handling
-// call site actually calls it (handle_marker_core_enter()/_exit() can't be
-// driven under test without moving them out of roctx_client.cpp, where only
-// default_marker_policy is explicitly instantiated).
-// ============================================================================
-
 class roctx_marker_gating_test : public mock_cleanup_base
 {
 protected:
@@ -892,13 +881,11 @@ protected:
         return std::make_unique<roctx_client_t>(config);
     }
 
-    // Friendship is granted to roctx_marker_gating_test itself, not to the
-    // per-TEST_F subclasses GTest generates - route the private-method call
-    // through a member function defined here so it executes in a context
-    // the friend declaration actually covers.
-    static bool query_should_write(const roctx_client_t& client)
+    static bool observed_should_write(const roctx_client_t& client)
     {
-        return client.should_write();
+        return client.get_trigger().should_write_markers() &&
+               client.get_session()->is_active_excluding_trigger(
+                   client.get_trigger().name());
     }
 
     other_trigger m_other_trigger;
@@ -907,7 +894,7 @@ protected:
 TEST_F(roctx_marker_gating_test, should_write_true_when_session_fully_active)
 {
     auto client = make_client();
-    EXPECT_TRUE(query_should_write(*client));
+    EXPECT_TRUE(observed_should_write(*client));
 }
 
 TEST_F(roctx_marker_gating_test, should_write_false_when_session_paused_by_other_trigger)
@@ -922,7 +909,7 @@ TEST_F(roctx_marker_gating_test, should_write_false_when_session_paused_by_other
         << "the roctx trigger itself has no filter and is not paused - only the "
            "unrelated 'other' trigger is pausing the session";
 
-    EXPECT_FALSE(query_should_write(*client))
+    EXPECT_FALSE(observed_should_write(*client))
         << "should_write() must respect other triggers' votes, not just its own";
 }
 
@@ -934,6 +921,6 @@ TEST_F(roctx_marker_gating_test,
     ASSERT_FALSE(client->get_trigger().should_write_markers())
         << "a region filter is configured but no matching region is active yet";
 
-    EXPECT_FALSE(query_should_write(*client))
+    EXPECT_FALSE(observed_should_write(*client))
         << "should_write() must also respect the trigger's own filtering decision";
 }

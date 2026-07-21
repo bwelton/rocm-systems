@@ -17,9 +17,6 @@
 #include <string>
 #include <vector>
 
-// Forward declaration, see the friend declaration below.
-class roctx_marker_gating_test;
-
 namespace rocprofsys
 {
 namespace rocprofiler_sdk
@@ -52,11 +49,6 @@ public:
     control::triggers::roctx&                get_trigger() const { return *m_trigger; }
 
 private:
-    // Test-only access to should_write()/handle_marker_core_enter()/
-    // handle_marker_core_exit(), otherwise only reachable through the real
-    // rocprofiler-sdk callback registration in configure_services().
-    friend class ::roctx_marker_gating_test;
-
     struct marker_range_entry
     {
         tim::hash_value_t       hash;
@@ -76,8 +68,6 @@ private:
     static thread_local marker_range_stack_t m_pushed_ranges;
     static thread_local marker_range_stack_t m_started_ranges;
 
-    /// True iff the current trigger vote AND all other triggers' votes allow
-    /// this roctx_client instance to write a marker right now.
     [[nodiscard]] bool should_write() const
     {
         return m_trigger->should_write_markers() &&

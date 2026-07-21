@@ -58,10 +58,6 @@ public:
 
     [[nodiscard]] scope event_scope() const noexcept override { return m_scope; }
 
-    /// Spawn the worker thread that advances the window through delay and
-    /// duration phases. Idempotent: a second call is a no-op. Not safe to
-    /// call concurrently with stop() from a different thread than the one
-    /// serializing start()/stop() calls (guarded via m_lifecycle_mutex).
     void start()
     {
         std::scoped_lock const lk{ m_lifecycle_mutex };
@@ -70,11 +66,6 @@ public:
         m_thread = std::thread{ [this]() { worker(); } };
     }
 
-    /// Interrupt the clock and join the worker thread. Idempotent.
-    /// m_thread.join() can only throw if joinable() is false (guarded above)
-    /// or if called from the worker thread itself, which never happens -
-    /// stop() is only ever invoked from the owning thread (including via
-    /// the destructor), never from worker().
     void stop() noexcept
     {
         std::scoped_lock const lk{ m_lifecycle_mutex };

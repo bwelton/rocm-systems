@@ -18,18 +18,6 @@
 namespace rocprofsys::control::clocks
 {
 /// Clock backed by a POSIX clock (clock_gettime / clock_nanosleep).
-///
-/// sleep_until() sleeps in 1 ms chunks against the configured POSIX clock.
-/// On Linux, each chunk uses clock_nanosleep(TIMER_ABSTIME) so the sleep is
-/// measured against the clock (e.g. CLOCK_PROCESS_CPUTIME_ID means 1 ms of
-/// process CPU time per chunk). On other platforms a wall-clock
-/// std::this_thread::sleep_for(1ms) is used with clock_gettime for the
-/// deadline check — adequate for delay/duration values in the 0.05-10 s range.
-///
-/// interrupt() sets a flag that the chunk loop checks between sleeps;
-/// worst-case interrupt latency is one chunk interval (1 ms).
-///
-/// Satisfies the clock concept (see core/control/clock.hpp).
 class posix
 {
 public:

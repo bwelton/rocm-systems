@@ -31,25 +31,15 @@ public:
 
     void subscribe(subscriber sub);
 
-    /// Register a trigger and seed its initial vote into the trigger's scope.
-    /// Subscribers are NOT notified on initial registration.
     void register_trigger(const trigger& trig);
 
-    /// Remove a trigger's vote so it no longer contributes to resolution.
     void unregister_trigger(const trigger& trig);
 
     /// Called by triggers when their vote changes. Recomputes the resolved
     /// state for the trigger's scope (any-paused-wins) and fires pause/resume
     /// on subscribers whose `scopes` contains that scope, only on transitions.
-    /// A subscriber listening to multiple scopes is only resumed once every
-    /// scope it listens to is active — one scope clearing must not resume a
-    /// subscriber that another of its scopes is still pausing.
     void publish_vote(const trigger& trig, vote new_vote);
 
-    /// If any scope is currently paused, fire pause once on each subscriber
-    /// whose `scopes` overlaps a paused scope. Subscribers default to running,
-    /// so only the paused-initial case needs broadcasting. Each subscriber
-    /// is fired at most once even if multiple of its scopes are paused.
     void force_initial_pause();
 
     [[nodiscard]] bool is_active(scope event_scope = scope::global) const noexcept

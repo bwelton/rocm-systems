@@ -13,6 +13,7 @@
 #include "common/env_vars.hpp"
 #include "common/setup.hpp"
 #include "common/static_object.hpp"
+#include "common/units.hpp"
 #include "core/agent.hpp"
 #include "core/agent_manager.hpp"
 #include "core/categories.hpp"
@@ -85,12 +86,10 @@
 
 #include <atomic>
 #include <chrono>
-#include <cmath>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
-#include <limits>
 #include <mutex>
 #include <optional>
 #include <pthread.h>
@@ -432,49 +431,24 @@ using trace_window_t =
 using posix_trace_window_t =
     rocprofsys::control::triggers::time_window<rocprofsys::control::clocks::posix>;
 
-// Converts a user-configured delay/duration (seconds) to nanoseconds.
-// static_cast<int64_t> of a non-finite or out-of-range double is undefined
-// behavior; TRACE_DELAY/TRACE_PERIODS/SAMPLING_DURATION accept arbitrary
-// user input with no upstream range validation, so clamp here instead.
-std::chrono::nanoseconds
-seconds_to_ns(double _seconds) noexcept
-{
-    using rep_t         = std::chrono::nanoseconds::rep;
-    constexpr auto _max = static_cast<double>(std::numeric_limits<rep_t>::max());
-    constexpr auto _min = static_cast<double>(std::numeric_limits<rep_t>::min());
-    const auto     _ns  = _seconds * 1.0e9;
-
-    if(!std::isfinite(_ns)) return std::chrono::nanoseconds::zero();
-    if(_ns >= _max) return std::chrono::nanoseconds{ std::numeric_limits<rep_t>::max() };
-    if(_ns <= _min) return std::chrono::nanoseconds{ std::numeric_limits<rep_t>::min() };
-    return std::chrono::nanoseconds{ static_cast<rep_t>(_ns) };
-}
-
-// Instantiates a time_window<Clock>, registers it with the session, and
-// starts its worker thread. Not generic over a schedule/repeat mechanism -
-// each trace-period entry beyond the first is intentionally not yet wired up
-// (see constraint::get_trace_specs()).
+// Constructs a time_window<Clock> and registers it with the session so its
+// initial vote is reflected before force_initial_pause() runs. Does NOT
+// start the worker thread - that must happen after State::Active, since the
+// worker captures its delay/duration reference point (t0) at start() time,
+// and starting any earlier lets init-time overhead eat into the window.
 template <typename Clock>
-void
-start_time_window(
-    std::unique_ptr<rocprofsys::control::triggers::time_window<Clock>>& out,
+std::unique_ptr<rocprofsys::control::triggers::time_window<Clock>>
+make_time_window(
     rocprofsys::control::session& session, Clock& clock,
     typename rocprofsys::control::triggers::time_window<Clock>::config cfg,
     rocprofsys::control::scope event_scope = rocprofsys::control::scope::global)
 {
     using window_t = rocprofsys::control::triggers::time_window<Clock>;
-    out            = std::make_unique<window_t>(session, clock, cfg, event_scope);
+    auto out       = std::make_unique<window_t>(session, clock, cfg, event_scope);
     session.register_trigger(*out);
-    out->start();
+    return out;
 }
 
-// File-scope owners for time_window triggers, stopped from
-// rocprofsys_finalize_hidden. No lock guards these - like this file's other
-// init/finalize globals, safe only because init/finalize never run
-// concurrently. g_trace_window/g_posix_trace_window are mutually exclusive
-// (ROCPROFSYS_TRACE_PERIOD_CLOCK_ID picks one); g_posix_trace_window
-// references g_posix_window_clock, so declaration order below must stay
-// clock-before-window for safe static destruction.
 rocprofsys::control::clocks::steady               g_trace_window_clock;
 rocprofsys::control::clocks::steady               g_sampling_dur_window_clock;
 std::optional<rocprofsys::control::clocks::posix> g_posix_window_clock;
@@ -699,7 +673,7 @@ rocprofsys_init_tooling_hidden(void)
 
         rocprofsys_preinit_cache();
 
-#if(defined(ROCPROFSYS_USE_MPI_HEADERS) && ROCPROFSYS_USE_MPI_HEADERS > 0) ||            \
+#if (defined(ROCPROFSYS_USE_MPI_HEADERS) && ROCPROFSYS_USE_MPI_HEADERS > 0) ||           \
     (defined(ROCPROFSYS_USE_MPI) && ROCPROFSYS_USE_MPI > 0)
 
         component::mpi_gotcha::subscribe_to_init_event([](int rank, int size) {
@@ -770,8 +744,10 @@ rocprofsys_init_tooling_hidden(void)
             if(auto _trace_specs = constraint::get_trace_specs(); !_trace_specs.empty())
             {
                 const auto& _spec  = _trace_specs.front();
-                const auto  _delay = seconds_to_ns(_spec.delay);
-                const auto  _dur   = seconds_to_ns(_spec.duration);
+                const auto  _delay = std::chrono::nanoseconds{ static_cast<std::int64_t>(
+                    _spec.delay * units::sec) };
+                const auto  _dur   = std::chrono::nanoseconds{ static_cast<std::int64_t>(
+                    _spec.duration * units::sec) };
 
                 // Safety-net subscriber for category-traited recording paths
                 // (timemory storage, perfetto trace_events from callbacks not
@@ -791,29 +767,37 @@ rocprofsys_init_tooling_hidden(void)
                 if(constraint::get_trace_period_clock_id() == CLOCK_PROCESS_CPUTIME_ID)
                 {
                     g_posix_window_clock.emplace(CLOCK_PROCESS_CPUTIME_ID);
-                    start_time_window(g_posix_trace_window, *session,
-                                      *g_posix_window_clock,
-                                      posix_trace_window_t::config{ _delay, _dur });
+                    g_posix_trace_window =
+                        make_time_window(*session, *g_posix_window_clock,
+                                         posix_trace_window_t::config{ _delay, _dur });
                 }
                 else
                 {
-                    start_time_window(g_trace_window, *session, g_trace_window_clock,
-                                      trace_window_t::config{ _delay, _dur });
+                    g_trace_window =
+                        make_time_window(*session, g_trace_window_clock,
+                                         trace_window_t::config{ _delay, _dur });
                 }
             }
 
             if(const auto _samp_dur = config::get_sampling_duration(); _samp_dur > 0.0)
             {
-                start_time_window(g_sampling_dur_window, *session,
-                                  g_sampling_dur_window_clock,
-                                  trace_window_t::config{ {}, seconds_to_ns(_samp_dur) },
-                                  control::scope::sampling_only);
+                g_sampling_dur_window = make_time_window(
+                    *session, g_sampling_dur_window_clock,
+                    trace_window_t::config{
+                        {},
+                        std::chrono::nanoseconds{
+                            static_cast<std::int64_t>(_samp_dur * units::sec) } },
+                    control::scope::sampling_only);
             }
 
             session->force_initial_pause();
         }
 
         set_state(State::Active);  // set to active as very last operation
+
+        if(g_trace_window) g_trace_window->start();
+        if(g_posix_trace_window) g_posix_trace_window->start();
+        if(g_sampling_dur_window) g_sampling_dur_window->start();
     } };
 
     ROCPROFSYS_SCOPED_SAMPLING_ON_CHILD_THREADS(false);

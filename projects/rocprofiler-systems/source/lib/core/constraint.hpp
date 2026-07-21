@@ -8,9 +8,8 @@
 /// Each window is defined by a delay before collection begins and a
 /// duration for how long it runs. `spec::repeat` is parsed from
 /// ROCPROFSYS_TRACE_PERIODS but not yet consumed - only the first
-/// configured window is currently wired into a running time_window trigger
-/// (see library.cpp); repeating/multi-window scheduling is not yet
-/// implemented.
+/// configured window is currently wired into a running time_window trigger;
+/// repeating/multi-window scheduling is not yet implemented.
 ///
 /// The clock governing all windows is set once via
 /// ROCPROFSYS_TRACE_PERIOD_CLOCK_ID:
@@ -38,28 +37,20 @@ struct spec
     std::uint64_t repeat   = 1;
 };
 
-/// Parses a single ROCPROFSYS_TRACE_PERIODS entry ("delay[:duration[:repeat]]"),
-/// falling back to @p default_delay / @p default_duration for missing fields.
 [[nodiscard]] spec
 parse_trace_period_entry(std::string_view entry, double default_delay,
                          double default_duration);
 
-/// Parses the full ROCPROFSYS_TRACE_PERIODS value (a space/semicolon/tab/
-/// newline-separated list of entries) into individual specs.
 [[nodiscard]] std::vector<spec>
 parse_trace_periods(std::string_view periods, double default_delay,
                     double default_duration);
 
-/// Maps "realtime"/"cputime" (see @file) to its POSIX clock id.
-/// Throws std::runtime_error for any other value.
 [[nodiscard]] clockid_t
 parse_trace_period_clock_id(std::string_view clock_id_str);
 
 std::vector<spec>
 get_trace_specs();
 
-/// Reads ROCPROFSYS_TRACE_PERIOD_CLOCK_ID and maps it via
-/// parse_trace_period_clock_id(), defaulting to "realtime" if unset.
 [[nodiscard]] clockid_t
 get_trace_period_clock_id();
 }  // namespace constraint

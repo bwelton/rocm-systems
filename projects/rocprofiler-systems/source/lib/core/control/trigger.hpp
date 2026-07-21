@@ -16,14 +16,6 @@ enum class vote
     paused
 };
 
-/// Blast radius of a trigger / interest filter of a subscriber.
-///
-/// - global: trigger affects every subscriber; subscriber listens to global events
-/// - sampling_only: trigger affects only sampling-tagged subscribers; sampling
-///   subscribers list this in addition to global
-///
-/// Add new scopes by appending before count_; subscriber/trigger code that
-/// switches on scope must be updated accordingly.
 enum class scope : std::size_t
 {
     global = 0,

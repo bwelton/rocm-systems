@@ -72,7 +72,7 @@ def _verify() -> None:
     conf = Path("/etc/ld.so.conf.d/x86_64-libamd_smi_lib.conf")
     if conf.is_file():
         libdir = conf.read_text().strip().splitlines()[0].strip()
-        if not (Path(libdir).glob("libamd_smi.so*")):
+        if not list(Path(libdir).glob("libamd_smi.so*")):
             sys.exit(f"ld.so.conf.d points at {libdir} but no libamd_smi.so is there")
 
 

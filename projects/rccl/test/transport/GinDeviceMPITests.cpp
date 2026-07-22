@@ -999,19 +999,19 @@ TEST_F(GinMPIDeviceTests, WaitCounterAndSignal) {
 // signal + waitSignal + an epoch counter (gin_barrier__funcs.h:42-60) -- each
 // sync sends SignalInc to every other rank and waits for the local signal
 // cell to reach a higher epoch, so consecutive syncs don't collide on the
-// same expected value. The ncclTeamTagRail{} overload routes to
-// comm.railGinBarrier and the rail team automatically.
+// same expected value. The ncclTeamTagWorld{} overload routes directly to
+// comm.worldGinBarrier without a manually supplied handle.
 __global__ void barrier2RanksKernel(int iters, struct ncclDevComm devComm) {
   ncclGin gin{devComm, /*ginContext=*/0};
-  // barrierIndex must be < railGinBarrierCount (we set =1, so 0).
+  // barrierIndex must be < worldGinBarrierCount (we set =1, so 0).
   ncclGinBarrierSession<ncclCoopCta> bar{
-      ncclCoopCta(), gin, ncclTeamTagRail{}, /*barrierIndex=*/0};
+      ncclCoopCta(), gin, ncclTeamTagWorld{}, /*barrierIndex=*/0};
   for (int i = 0; i < iters; i++) {
     bar.sync(ncclCoopCta(), cuda::memory_order_relaxed, ncclGinFenceLevel::Relaxed);
   }
 }
 
-// First test that actually USES the railGinBarrier resource (prior tests
+// First test that actually USES the worldGinBarrier resource (prior tests
 // only provisioned it). Kernel completion after kIters rounds proves both
 // ranks moved through the barrier in lockstep -- if the epoch math broke,
 // iter 1 would deadlock waiting for an epoch the peer never reaches.
@@ -1037,25 +1037,13 @@ TEST_F(GinMPIDeviceTests, Barrier_TwoRanks) {
   // corresponding signal cell to reach the new epoch.
   constexpr int kIters = 16;
 
-  // railGinBarrierCount=1 covers our 1-CTA launch (barrierIndex=0). The
-  // barrier session uses the rail-team GIN barrier pool that the runtime
+  // worldGinBarrierCount=1 covers our 1-CTA launch (barrierIndex=0). The
+  // barrier session uses the world-team GIN barrier pool that the runtime
   // allocates via ncclGinBarrierCreateRequirement; its signal cells live
   // at (handle.signal0 + barrierIndex), separate from the user-facing
   // ginSignalCount pool.
-  //
-  // ginForceEnable is REQUIRED. ncclDevCommCreateInternal only activates
-  // GIN (populating ginHandles[]/ginSignalBase) when nNodes>1 OR
-  // ginForceEnable OR ginSignalCount!=0 OR ginCounterCount!=0 -- the gate
-  // intentionally ignores railGinBarrierCount. Without this flag a
-  // single-node test that asks only for railGinBarrierCount gets NULL
-  // ginHandles[0], and the barrier's internal waitSignal -> getSignalPtr
-  // dispatch dereferences a NULL ncclGinProxyGpuCtx and faults at (nil)
-  // on the GPU. Other tests dodge the gate accidentally by setting
-  // ginSignalCount/ginCounterCount non-zero; this one has neither so we
-  // ask for GIN explicitly.
   ncclDevCommRequirements reqs = defaultGinReqs();
-  reqs.railGinBarrierCount = 1;
-  reqs.ginForceEnable      = true;
+  reqs.worldGinBarrierCount = 1;
   ncclDevComm devComm{};
   ASSERT_MPI_EQ(ncclSuccess, ncclDevCommCreate(comm, &reqs, &devComm));
   auto devCommCleanup = makeScopeGuard([&]() {
@@ -2042,6 +2030,51 @@ TEST_F(GinMPIDeviceTests, AlltoallHybrid_Reference) {
             << "rank=" << rank << " src=" << src << " i=" << i;
       }
     }
+  }
+}
+
+// NCCL 2.30 versioned ncclDevComm and per-device-communicator GIN resources.
+TEST_F(GinMPIDeviceTests, DevComm_VersionedPerInstanceContexts) {
+  if (auto reason = ginProxyTestSkipReason(); !reason.empty())
+    GTEST_SKIP() << reason;
+  if (!validateTestPrerequisites(/*min_processes=*/2, /*max_processes=*/2))
+    GTEST_SKIP() << "Requires exactly 2 ranks";
+
+  ASSERT_EQ(ncclSuccess, createTestCommunicator());
+  ncclComm_t comm = getActiveCommunicator();
+
+  // GIN device code compiled against 2.29.7 is ABI-incompatible with 2.30.
+  ncclDevCommRequirements legacyReqs = defaultGinReqs();
+  legacyReqs.version = NCCL_VERSION(2, 29, 7);
+  legacyReqs.ginSignalCount = 1;
+  ncclDevComm legacyDevComm{};
+  ASSERT_MPI_EQ(ncclInvalidUsage,
+                ncclDevCommCreate(comm, &legacyReqs, &legacyDevComm));
+
+  ncclDevCommRequirements reqs = defaultGinReqs();
+  reqs.ginContextCount = 1;
+  reqs.ginSignalCount = 1;
+  reqs.ginTrafficClass = 37;
+
+  ncclDevComm first{};
+  ASSERT_MPI_EQ(ncclSuccess, ncclDevCommCreate(comm, &reqs, &first));
+  auto firstCleanup = makeScopeGuard([&]() {
+    (void)ncclDevCommDestroy(comm, &first);
+  });
+
+  ncclDevComm second{};
+  ASSERT_MPI_EQ(ncclSuccess, ncclDevCommCreate(comm, &reqs, &second));
+  auto secondCleanup = makeScopeGuard([&]() {
+    (void)ncclDevCommDestroy(comm, &second);
+  });
+
+  ASSERT_EQ(NCCL_VERSION_CODE, first.version);
+  ASSERT_EQ(NCCL_VERSION_CODE, second.version);
+  ASSERT_GT(first.ginConnectionCount, 0);
+  ASSERT_EQ(first.ginConnectionCount, second.ginConnectionCount);
+  for (int connection = 0; connection < first.ginConnectionCount; ++connection) {
+    EXPECT_NE(first.ginHandles[connection], second.ginHandles[connection])
+        << "GIN context resources were shared for connection " << connection;
   }
 }
 

@@ -195,6 +195,13 @@ bool Settings::create(bool fullProfile, const amd::Isa& isa, bool enableXNACK, b
     sdma_indirect_supported_ = true;
   }
 
+  // Native asymmetric SDMA swap (distinct A/B sizes in one submission) is
+  // implemented on the fused gfx1250 path (ROCr DmaCopyFanOutOp -> SubmitBodies
+  // / SubmitFusedCoordinator -> BuildWaitSignalSwapCommand). It is left disabled
+  // until HW-validated; when enabled, hipExtMemcpyBatchAsync routes asymmetric
+  // swaps natively instead of via the CLR-side swap+linear-tail decomposition:
+  //   if (gfxipMajor == 12 && gfxipMinor >= 5) sdma_asymmetric_swap_supported_ = true;
+
 #if defined(_WIN32)
   if (gfxipMajor >= 11) {
     // Due to driver limitation,

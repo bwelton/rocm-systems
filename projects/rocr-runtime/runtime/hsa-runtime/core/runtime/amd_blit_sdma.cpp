@@ -1345,13 +1345,20 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitBodies(
     bool indirect_src, bool indirect_dst,
     const std::vector<core::Signal*>& dep_signals,
     core::Signal& out_signal,
-    core::Signal* body_signal) {
+    core::Signal* body_signal,
+    const size_t* dst_size_list) {
 
   const size_t num_entries = indices.size();
   if (num_entries == 0) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
 
   const bool is_swap = (op == HSA_AMD_MEMORY_COPY_OP_LINEAR_SWAP);
   const bool is_indirect = (indirect_src || indirect_dst);
+
+  // B-side size for an entry (asymmetric swap). Defaults to the A side, i.e.
+  // size_list[d], which keeps symmetric swaps and non-swap ops unchanged.
+  auto b_size = [&](uint32_t d) -> size_t {
+    return (is_swap && dst_size_list != nullptr) ? dst_size_list[d] : size_list[d];
+  };
 
   if (is_indirect && !indirect_copy_supported_)
     return HSA_STATUS_ERROR_INVALID_ARGUMENT;
@@ -1382,7 +1389,10 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitBodies(
     uint32_t total_chunks = 0;
     uint64_t total_bytes = 0;
     for (size_t i = 0; i < num_entries; ++i) {
-      const size_t entry_size = size_list[indices[i]];
+      const uint32_t d = indices[i];
+      // For an asymmetric swap the chunk count is driven by the larger side
+      // (matches SubmitFusedCoordinator); size_list is A, dst_size_list is B.
+      const size_t entry_size = is_swap ? std::max(size_list[d], b_size(d)) : size_list[d];
       if (is_indirect && entry_size > max_copy_size)
         return HSA_STATUS_ERROR_INVALID_ARGUMENT;
       chunks[i] = is_indirect ? 1
@@ -1439,7 +1449,7 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitBodies(
       } else if (is_swap) {
         BuildWaitSignalSwapCommand(command_addr, chunks[i],
             dst_list[d], const_cast<void*>(src_list[d]),
-            size_list[d], size_list[d],
+            size_list[d], b_size(d),
             wait_sig, &out_signal);
       } else {
         BuildWaitSignalCopyCommand(command_addr, chunks[i],
@@ -1482,6 +1492,18 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitBodies(
     const uint32_t per_pkt_dws = is_swap
         ? static_cast<uint32_t>(sizeof(SDMA_PKT_COPY_LINEAR_SWAP) / sizeof(uint32_t))
         : static_cast<uint32_t>(sizeof(SDMA_PKT_COPY_LINEAR) / sizeof(uint32_t));
+
+    // The classic swap packet (BuildSwapCopyCommand) carries a single count, so
+    // it can only express symmetric swaps. Native asymmetric swap is currently
+    // only implemented on the fused (gfx125+) path above; reject it here so the
+    // caller falls back to the CLR-side decomposition (symmetric swap + linear
+    // tail copy) instead of silently truncating.
+    if (is_swap && dst_size_list != nullptr) {
+      for (size_t i = 0; i < num_entries; ++i) {
+        if (dst_size_list[indices[i]] != size_list[indices[i]])
+          return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+      }
+    }
 
     std::vector<uint32_t> chunks(num_entries);
     uint32_t total_copy_bytes = 0;

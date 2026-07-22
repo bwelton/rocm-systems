@@ -2937,16 +2937,11 @@ static amd::CopyMetadata buildCopyMetadataFromAttrs(hipMemcpyAttributes* attrs, 
   if (flags & hipMemcpyFlagExtOpSwap) {
     metadata.copyOpType_ = amd::CopyMetadata::kCopyOpSwap;
   }
-  // Indirect source/destination flags map to a single op-type value depending
-  // on which side is indirect.  Swap and Indirect are mutually exclusive in
-  // the public API, so the cascading assignment is safe.
-  const bool indirect_src = flags & hipMemcpyFlagExtOpIndirectSrc;
-  const bool indirect_dst = flags & hipMemcpyFlagExtOpIndirectDst;
-  if (indirect_src && indirect_dst) {
+  if ((flags & hipMemcpyFlagExtOpIndirectSrc) && (flags & hipMemcpyFlagExtOpIndirectDst)) {
     metadata.copyOpType_ = amd::CopyMetadata::kCopyOpIndirectSrcDst;
-  } else if (indirect_src) {
+  } else if (flags & hipMemcpyFlagExtOpIndirectSrc) {
     metadata.copyOpType_ = amd::CopyMetadata::kCopyOpIndirectSrc;
-  } else if (indirect_dst) {
+  } else if (flags & hipMemcpyFlagExtOpIndirectDst) {
     metadata.copyOpType_ = amd::CopyMetadata::kCopyOpIndirectDst;
   }
   return metadata;
@@ -3014,9 +3009,50 @@ static inline unsigned int getBatchCopyFlags(hipMemcpyAttributes* attrs, size_t*
 }
 
 // ================================================================================================
-hipError_t ihipMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t count,
+hipError_t ihipMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t* sizesB,
+                           hipExtMemcpyWait* waits, hipExtMemcpySignal* signals,
+                           hipExtMemcpyOp* ops, size_t count,
                            hipMemcpyAttributes* attrs, size_t* attrsIdxs, size_t numAttrs,
-                           hip::Stream& stream, bool isAsync) {
+                           size_t* failIdx, hip::Stream& stream, bool isAsync) {
+  // Common input validation for both hipMemcpyBatchAsync and hipExtMemcpyBatchAsync.
+  if (dsts == nullptr || srcs == nullptr || sizes == nullptr || count == 0) {
+    return hipErrorInvalidValue;
+  }
+
+  if (numAttrs > 0) {
+    if (attrs == nullptr || attrsIdxs == nullptr) {
+      return hipErrorInvalidValue;
+    }
+    if (attrsIdxs[0] != 0 || numAttrs > count) {
+      return hipErrorInvalidValue;
+    }
+    for (size_t i = 1; i < numAttrs; ++i) {
+      if (attrsIdxs[i] <= attrsIdxs[i - 1] || attrsIdxs[i] >= count) {
+        return hipErrorInvalidValue;
+      }
+    }
+    for (size_t i = 0; i < numAttrs; ++i) {
+      if (attrs[i].srcAccessOrder < hipMemcpySrcAccessOrderStream ||
+          attrs[i].srcAccessOrder > hipMemcpySrcAccessOrderAny) {
+        return hipErrorInvalidValue;
+      }
+    }
+  }
+
+  for (size_t i = 0; i < count; ++i) {
+    if (sizes[i] == 0) {
+      if (failIdx != nullptr) *failIdx = i;
+      return hipErrorInvalidValue;
+    }
+  }
+
+  if (failIdx != nullptr) *failIdx = SIZE_MAX;
+
+  // Per-entry waits/signals are not yet wired to the SDMA packet builder.
+  if (waits != nullptr || signals != nullptr) {
+    return hipErrorNotSupported;
+  }
+
   // Pre-compute memory objects once per copy to avoid repeated expensive
   // getMemoryObject calls later in validation, classification, and submission.
   std::vector<amd::Memory*> srcMemories(count, nullptr);
@@ -3049,10 +3085,12 @@ hipError_t ihipMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t count
     // the eventual data buffer.
     const unsigned int copyFlags =
         getBatchCopyFlags(attrs, attrsIdxs, numAttrs, i, validateAttrIdx);
-    const size_t actualSrcSize =
-        (copyFlags & hipMemcpyFlagExtOpIndirectSrc) ? sizeof(void*) : sizes[i];
-    const size_t actualDstSize =
-        (copyFlags & hipMemcpyFlagExtOpIndirectDst) ? sizeof(void*) : sizes[i];
+    const bool indirectSrc = (copyFlags & hipMemcpyFlagExtOpIndirectSrc) ||
+        (ops != nullptr && (ops[i] & hipExtMemcpyOpIndirectSrc));
+    const bool indirectDst = (copyFlags & hipMemcpyFlagExtOpIndirectDst) ||
+        (ops != nullptr && (ops[i] & hipExtMemcpyOpIndirectDst));
+    const size_t actualSrcSize = indirectSrc ? sizeof(void*) : sizes[i];
+    const size_t actualDstSize = indirectDst ? sizeof(void*) : sizes[i];
 
     // Host-to-host (both pointers have no associated memory object) is always
     // valid for hipMemcpyDefault.
@@ -3072,24 +3110,45 @@ hipError_t ihipMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t count
                                           /*read_write*/ true);
     }
     if (status != hipSuccess) {
+      if (failIdx != nullptr) *failIdx = i;
       return status;
     }
   }
 
-  if (attrs != nullptr && !stream.device().settings().sdma_swap_supported_) {
-    for (size_t i = 0; i < numAttrs; ++i) {
-      if (attrs[i].flags & hipMemcpyFlagExtOpSwap) {
-        return hipErrorNotSupported;
+  if (!stream.device().settings().sdma_swap_supported_) {
+    if (attrs != nullptr) {
+      for (size_t i = 0; i < numAttrs; ++i) {
+        if (attrs[i].flags & hipMemcpyFlagExtOpSwap) {
+          return hipErrorNotSupported;
+        }
+      }
+    }
+    if (ops != nullptr) {
+      for (size_t i = 0; i < count; ++i) {
+        if (ops[i] & hipExtMemcpyOpSwap) {
+          return hipErrorNotSupported;
+        }
       }
     }
   }
 
-  if (attrs != nullptr && !stream.device().settings().sdma_indirect_supported_) {
-    const unsigned int kIndirectMask =
+  if (!stream.device().settings().sdma_indirect_supported_) {
+    const unsigned int kIndirectAttrMask =
         hipMemcpyFlagExtOpIndirectSrc | hipMemcpyFlagExtOpIndirectDst;
-    for (size_t i = 0; i < numAttrs; ++i) {
-      if (attrs[i].flags & kIndirectMask) {
-        return hipErrorNotSupported;
+    if (attrs != nullptr) {
+      for (size_t i = 0; i < numAttrs; ++i) {
+        if (attrs[i].flags & kIndirectAttrMask) {
+          return hipErrorNotSupported;
+        }
+      }
+    }
+    if (ops != nullptr) {
+      const unsigned int kIndirectOpsMask =
+          hipExtMemcpyOpIndirectSrc | hipExtMemcpyOpIndirectDst;
+      for (size_t i = 0; i < count; ++i) {
+        if (ops[i] & kIndirectOpsMask) {
+          return hipErrorNotSupported;
+        }
       }
     }
   }
@@ -3100,12 +3159,6 @@ hipError_t ihipMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t count
   std::vector<std::vector<amd::BatchReadMemoryOp>> read_ops_by_device(g_devices.size());
   std::vector<size_t> hostToHostIndices;
 
-  // The ExtOp flags (hipMemcpyFlagExtOpSwap / hipMemcpyFlagExtOpIndirect*) are
-  // only honored by the SDMA batch path (BatchCopyMemoryCommand ->
-  // DmaBlitManager::hsaCopyBatch), which restricts them to transfers between
-  // device memory and pinned host memory. All other combinations are rejected up front.
-  const unsigned int kExtOpFlagMask =
-      hipMemcpyFlagExtOpSwap | hipMemcpyFlagExtOpIndirectSrc | hipMemcpyFlagExtOpIndirectDst;
   size_t attrIdx = 0;
 
   for (size_t i = 0; i < count; ++i) {
@@ -3121,12 +3174,35 @@ hipError_t ihipMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t count
     }
 
     const unsigned int copyFlags = getBatchCopyFlags(attrs, attrsIdxs, numAttrs, i, attrIdx);
-    if (copyFlags & kExtOpFlagMask) {
+    const bool isSwap = (copyFlags & hipMemcpyFlagExtOpSwap) ||
+                        (ops != nullptr && (ops[i] & hipExtMemcpyOpSwap));
+    const bool isIndirect =
+        (copyFlags & (hipMemcpyFlagExtOpIndirectSrc | hipMemcpyFlagExtOpIndirectDst)) ||
+        (ops != nullptr && (ops[i] & (hipExtMemcpyOpIndirectSrc | hipExtMemcpyOpIndirectDst)));
+
+    // Swap and indirect are mutually exclusive, regardless of source (attrs or ops).
+    if (isSwap && isIndirect) {
+      return hipErrorInvalidValue;
+    }
+
+    if (isSwap) {
+      // Swap requires D2D — both buffers must be device memory.
+      switch (type) {
+        case hipCopyBuffer:
+        case hipCopyBufferSDMA:
+        case hipCopyBufferP2P:
+          break;  // D2D is valid for swap
+        default:
+          return hipErrorNotSupported;
+      }
+    }
+
+    if (isIndirect) {
+      // Indirect requires heterogeneous memory types (H<->D).
       switch (type) {
         case hipCopyBuffer:
         case hipCopyBufferSDMA:
         case hipCopyBufferP2P: {
-          // Narrow to H<->D for both swap and indirect.
           amd::Memory* sMem = srcMemories[i];
           amd::Memory* dMem = dstMemories[i];
           if (sMem == nullptr || dMem == nullptr || getMemoryType(sMem) == getMemoryType(dMem)) {
@@ -3134,32 +3210,74 @@ hipError_t ihipMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t count
           }
           break;
         }
-        case hipHostToHost:
-        case hipWriteBuffer:
-        case hipReadBuffer:
-
+        default:
           return hipErrorNotSupported;
       }
     }
 
     amd::CopyMetadata metadata = buildCopyMetadataFromAttrs(attrs, attrsIdxs, numAttrs, i, isAsync);
+
+    // Override the copy op type from the per-entry ops[] array when provided.
+    // buildCopyMetadataFromAttrs only consults attrs[].flags, so ops-based
+    // requests must set copyOpType_ here.
+    if (ops != nullptr) {
+      const uint32_t ef = ops[i];
+      if (ef & hipExtMemcpyOpSwap) {
+        metadata.copyOpType_ = amd::CopyMetadata::kCopyOpSwap;
+      } else if ((ef & hipExtMemcpyOpIndirectSrc) && (ef & hipExtMemcpyOpIndirectDst)) {
+        metadata.copyOpType_ = amd::CopyMetadata::kCopyOpIndirectSrcDst;
+      } else if (ef & hipExtMemcpyOpIndirectSrc) {
+        metadata.copyOpType_ = amd::CopyMetadata::kCopyOpIndirectSrc;
+      } else if (ef & hipExtMemcpyOpIndirectDst) {
+        metadata.copyOpType_ = amd::CopyMetadata::kCopyOpIndirectDst;
+      }
+    }
+
+    // For an asymmetric swap, sizesB carries the B-side length; HW requires
+    // count_a >= count_b (sizes[i] >= sizeB).
+    size_t sizeB = 0;
+    if (sizesB != nullptr && metadata.copyOpType_ == amd::CopyMetadata::kCopyOpSwap) {
+      sizeB = sizesB[i];
+      if (sizeB == 0 || sizeB > sizes[i]) {
+        if (failIdx != nullptr) *failIdx = i;
+        return hipErrorInvalidValue;
+      }
+    }
+
     switch (type) {
       case hipCopyBuffer:
-      case hipCopyBufferSDMA: {
-        const hipMemoryType src_memory_type = getMemoryType(srcMemories[i]);
-        const hipMemoryType dst_memory_type = getMemoryType(dstMemories[i]);
-        const int device_id =
-            (src_memory_type == hipMemoryTypeDevice && dst_memory_type == hipMemoryTypeHost)
-                ? srcMemories[i]->getUserData().deviceId
-                : dstMemories[i]->getUserData().deviceId;
-        copy_ops_by_device[device_id].emplace_back(srcMemories[i], dstMemories[i], srcOffsets[i],
-                                                   dstOffsets[i], sizes[i], metadata);
-        break;
-      }
+      case hipCopyBufferSDMA:
       case hipCopyBufferP2P: {
-        const int device_id = stream.DeviceId();
-        copy_ops_by_device[device_id].emplace_back(srcMemories[i], dstMemories[i], srcOffsets[i],
-                                                   dstOffsets[i], sizes[i], metadata);
+        int device_id;
+        if (type == hipCopyBufferP2P) {
+          device_id = stream.DeviceId();
+        } else {
+          const hipMemoryType src_memory_type = getMemoryType(srcMemories[i]);
+          const hipMemoryType dst_memory_type = getMemoryType(dstMemories[i]);
+          device_id =
+              (src_memory_type == hipMemoryTypeDevice && dst_memory_type == hipMemoryTypeHost)
+                  ? srcMemories[i]->getUserData().deviceId
+                  : dstMemories[i]->getUserData().deviceId;
+        }
+        if (sizeB > 0 && sizeB != sizes[i]
+            && !stream.device().settings().sdma_asymmetric_swap_supported_) {
+          // Native asymmetric swap is unavailable: decompose into a symmetric
+          // swap of the first sizeB bytes plus a linear copy of the A-side tail.
+          copy_ops_by_device[device_id].emplace_back(srcMemories[i], dstMemories[i], srcOffsets[i],
+                                                     dstOffsets[i], sizeB, metadata);
+          // Tail copy A[sizeB..sizeA-1] -> B[sizeB..sizeA-1]. In swap semantics
+          // dsts[i]=A (dstMemory) and srcs[i]=B (srcMemory), so the tail source
+          // is A (dstMemories) and the tail dest is B (srcMemories). Inherit the
+          // swap metadata's engine preference, only overriding the op type.
+          amd::CopyMetadata tailMeta = metadata;
+          tailMeta.copyOpType_ = amd::CopyMetadata::kCopyOpLinear;
+          copy_ops_by_device[device_id].emplace_back(dstMemories[i], srcMemories[i],
+                                                     dstOffsets[i] + sizeB, srcOffsets[i] + sizeB,
+                                                     sizes[i] - sizeB, tailMeta);
+        } else {
+          copy_ops_by_device[device_id].emplace_back(srcMemories[i], dstMemories[i], srcOffsets[i],
+                                                     dstOffsets[i], sizes[i], metadata, sizeB);
+        }
         break;
       }
       case hipHostToHost:
@@ -3242,70 +3360,35 @@ hipError_t hipMemcpyBatchAsync(void** dsts, void** srcs, size_t* sizes, size_t c
                                size_t* failIdx, hipStream_t stream) {
   HIP_INIT_API(hipMemcpyBatchAsync, dsts, srcs, sizes, count, attrs, attrsIdxs, numAttrs, failIdx,
                stream);
-  // validate stream
   if (!hip::isValid(stream)) {
     HIP_RETURN(hipErrorInvalidResourceHandle);
   }
   CHECK_STREAM_DETACHED_API(stream);
 
-  // validate inputs
-  if (dsts == nullptr || srcs == nullptr || sizes == nullptr || count == 0) {
-    HIP_RETURN(hipErrorInvalidValue);
+  HIP_RETURN(ihipMemcpyBatch(dsts, srcs, sizes, nullptr,
+                             nullptr, nullptr, nullptr, count,
+                             attrs, attrsIdxs, numAttrs,
+                             failIdx, *hip::getStream(stream), true));
+}
+
+hipError_t hipExtMemcpyBatchAsync(void** dsts, void** srcs,
+                                  size_t* sizesA, size_t* sizesB,
+                                  hipExtMemcpyWait* waits,
+                                  hipExtMemcpySignal* signals,
+                                  hipExtMemcpyOp* ops,
+                                  size_t count,
+                                  hipMemcpyAttributes* attrs, size_t* attrsIdxs, size_t numAttrs,
+                                  size_t* failIdx, hipStream_t stream) {
+  HIP_INIT_API(hipExtMemcpyBatchAsync, dsts, srcs, sizesA, sizesB, waits, signals, ops,
+               count, attrs, attrsIdxs, numAttrs, failIdx, stream);
+  if (!hip::isValid(stream)) {
+    HIP_RETURN(hipErrorInvalidResourceHandle);
   }
 
-  // Validate attributes structure if provided
-  if (numAttrs > 0) {
-    if (attrs == nullptr || attrsIdxs == nullptr) {
-      HIP_RETURN(hipErrorInvalidValue);
-    }
-    // First index must be 0
-    if (attrsIdxs[0] != 0) {
-      HIP_RETURN(hipErrorInvalidValue);
-    }
-    // numAttrs must not exceed count
-    if (numAttrs > count) {
-      HIP_RETURN(hipErrorInvalidValue);
-    }
-    // Validate attrsIdxs is monotonically increasing
-    for (size_t i = 1; i < numAttrs; ++i) {
-      if (attrsIdxs[i] <= attrsIdxs[i - 1] || attrsIdxs[i] >= count) {
-        HIP_RETURN(hipErrorInvalidValue);
-      }
-    }
-    // Validate srcAccessOrder values and flags
-    for (size_t i = 0; i < numAttrs; ++i) {
-      if (attrs[i].srcAccessOrder < hipMemcpySrcAccessOrderStream ||
-          attrs[i].srcAccessOrder > hipMemcpySrcAccessOrderAny) {
-        HIP_RETURN(hipErrorInvalidValue);
-      }
-
-      const unsigned int kIndirectFlagMask =
-          hipMemcpyFlagExtOpIndirectSrc | hipMemcpyFlagExtOpIndirectDst;
-      if ((attrs[i].flags & hipMemcpyFlagExtOpSwap) &&
-          (attrs[i].flags & kIndirectFlagMask)) {
-        HIP_RETURN(hipErrorInvalidValue);
-      }
-    }
-  }
-
-  // Validate individual sizes and find first error
-  for (size_t i = 0; i < count; ++i) {
-    if (sizes[i] == 0) {
-      if (failIdx != nullptr) *failIdx = i;
-      HIP_RETURN(hipErrorInvalidValue);
-    }
-  }
-
-  if (failIdx != nullptr) *failIdx = SIZE_MAX;
-
-  // Call internal batch implementation
-  hipError_t status = ihipMemcpyBatch(
-      dsts, srcs, sizes, count,
-      attrs, attrsIdxs, numAttrs,
-      *hip::getStream(stream),
-      true);
-
-  HIP_RETURN(status);
+  HIP_RETURN(ihipMemcpyBatch(dsts, srcs, sizesA, sizesB,
+                             waits, signals, ops, count,
+                             attrs, attrsIdxs, numAttrs, failIdx,
+                             *hip::getStream(stream), true));
 }
 
 hipError_t hipMemcpy3DBatchAsync(size_t numOps, struct hipMemcpy3DBatchOp* opList, size_t* failIdx,

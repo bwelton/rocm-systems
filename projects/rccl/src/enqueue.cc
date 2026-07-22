@@ -3651,7 +3651,7 @@ static ncclResult_t taskAppend(struct ncclComm* comm, struct ncclInfo* info) {
         if (!ceArGraphAllowed || !rcclUseCeAllReduce(comm, info->count, info->datatype, info->op)) {
           ceAvailable = false;
         } else {
-          size_t minCEBytes = rcclParamOobBalanced() : 0 : NCCL_CE_AR_MIN_MSG_BYTES;
+          size_t minCEBytes = rcclParamOobBalanced() ? 0 : NCCL_CE_AR_MIN_MSG_BYTES;
           size_t totalBytes = info->count * ncclTypeSize(info->datatype);
           if (totalBytes > (size_t)NCCL_CE_AR_MAX_MSG_BYTES || totalBytes < minCEBytes) {
             ceAllReduceFits = false;

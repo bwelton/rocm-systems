@@ -67,7 +67,7 @@ jobs:
       - name: Checkout rocm-systems scripts
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          sparse-checkout: .github/scripts
+          sparse-checkout: projects/rccl/ci/scripts
           path: rocm-systems
 
       - name: Run setup test environment workflow
@@ -117,7 +117,7 @@ jobs:
           if [ -n "${{ inputs.notify_email }}" ]; then
             NOTIFY_ARGS="--notify-email ${{ inputs.notify_email }}"
           fi
-          python rocm-systems/.github/scripts/test_jax_collective.py \
+          python rocm-systems/projects/rccl/ci/scripts/test_jax_collective.py \
             --artifact-dir ${{ env.OUTPUT_ARTIFACTS_DIR }} \
             --jax-src ${{ env.JAX_SRC }} \
             --results-log ${{ env.JAX_SRC }}/jax_collective_results.log \

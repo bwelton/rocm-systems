@@ -431,11 +431,12 @@ using trace_window_t =
 using posix_trace_window_t =
     rocprofsys::control::triggers::time_window<rocprofsys::control::clocks::posix>;
 
-// Constructs a time_window<Clock> and registers it with the session so its
-// initial vote is reflected before force_initial_pause() runs. Does NOT
-// start the worker thread - that must happen after State::Active, since the
-// worker captures its delay/duration reference point (t0) at start() time,
-// and starting any earlier lets init-time overhead eat into the window.
+// Constructs a time_window<Clock>, which self-registers with the session
+// (and its initial action is reflected) before force_initial_pause() runs.
+// Does NOT start the worker thread - that must happen after State::Active,
+// since the worker captures its delay/duration reference point (t0) at
+// start() time, and starting any earlier lets init-time overhead eat into
+// the window.
 template <typename Clock>
 std::unique_ptr<rocprofsys::control::triggers::time_window<Clock>>
 make_time_window(
@@ -444,9 +445,7 @@ make_time_window(
     rocprofsys::control::scope event_scope = rocprofsys::control::scope::global)
 {
     using window_t = rocprofsys::control::triggers::time_window<Clock>;
-    auto out       = std::make_unique<window_t>(session, clock, cfg, event_scope);
-    session.register_trigger(*out);
-    return out;
+    return std::make_unique<window_t>(session, clock, cfg, event_scope);
 }
 
 rocprofsys::control::clocks::steady               g_trace_window_clock;
@@ -673,7 +672,7 @@ rocprofsys_init_tooling_hidden(void)
 
         rocprofsys_preinit_cache();
 
-#if (defined(ROCPROFSYS_USE_MPI_HEADERS) && ROCPROFSYS_USE_MPI_HEADERS > 0) ||           \
+#if(defined(ROCPROFSYS_USE_MPI_HEADERS) && ROCPROFSYS_USE_MPI_HEADERS > 0) ||            \
     (defined(ROCPROFSYS_USE_MPI) && ROCPROFSYS_USE_MPI > 0)
 
         component::mpi_gotcha::subscribe_to_init_event([](int rank, int size) {

@@ -23,7 +23,7 @@ using time_window_t = rocprofsys::control::triggers::time_window<posix>;
 
 // Polls the session's active state until it reaches @p expected or a
 // wall-clock timeout elapses. posix uses real time, so events cannot be
-// deterministically stepped like the mock_clock tests can - poll instead.
+// deterministically stepped - poll instead.
 bool
 wait_until_active(session& s, bool expected)
 {
@@ -91,9 +91,8 @@ TEST(posix_clock_test, time_window_with_posix_clock_drives_session)
     constexpr auto delay = clock_duration{ 20'000'000 };  // 20 ms
     constexpr auto dur   = clock_duration{ 40'000'000 };  // 40 ms
     time_window_t  tw{ s, clk, time_window_t::config{ delay, dur } };
-    s.register_trigger(tw);
 
-    EXPECT_FALSE(s.is_active()) << "initial vote should be paused when delay > 0";
+    EXPECT_FALSE(s.is_active()) << "initial action should be paused when delay > 0";
 
     tw.start();
     ASSERT_TRUE(wait_until_active(s, true))

@@ -6,6 +6,7 @@
 #include "core/control/clock.hpp"
 #include "core/control/session.hpp"
 #include "core/control/trigger.hpp"
+#include "core/state.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -25,13 +26,14 @@ public:
         clock_duration duration{};
     };
 
-    time_window(session& sess, Clock& clk, config cfg,
-                scope event_scope = scope::global) noexcept
+    time_window(session& sess, Clock& clk, config cfg, scope event_scope = scope::global)
     : m_session{ sess }
     , m_clock{ clk }
     , m_config{ cfg }
     , m_scope{ event_scope }
-    {}
+    {
+        bind_action_setter(sess.register_trigger(*this));
+    }
 
     ~time_window() override
     {
@@ -49,11 +51,11 @@ public:
         return "time_window";
     }
 
-    [[nodiscard]] vote initial_vote() const noexcept override
+    [[nodiscard]] action initial_action() const noexcept override
     {
-        if(m_config.delay > clock_duration::zero()) return vote::paused;
-        if(m_config.duration > clock_duration::zero()) return vote::active;
-        return vote::abstain;
+        if(m_config.delay > clock_duration::zero()) return action::pause;
+        if(m_config.duration > clock_duration::zero()) return action::trace;
+        return action::skip;
     }
 
     [[nodiscard]] scope event_scope() const noexcept override { return m_scope; }
@@ -90,6 +92,8 @@ private:
 
     void worker()
     {
+        ROCPROFSYS_SCOPED_THREAD_STATE(ThreadState::Internal);
+
         const auto t0           = m_clock.now();
         const bool has_delay    = m_config.delay > clock_duration::zero();
         const bool has_duration = m_config.duration > clock_duration::zero();
@@ -97,14 +101,14 @@ private:
         if(has_delay)
         {
             if(!m_clock.sleep_until(t0 + m_config.delay)) return;  // interrupted
-            m_session.publish_vote(*this, vote::active);
+            publish_action(action::trace);
         }
 
         if(has_duration)
         {
             const auto end = t0 + m_config.delay + m_config.duration;
-            if(!m_clock.sleep_until(end)) return;         // interrupted
-            m_session.publish_vote(*this, vote::paused);  // terminal
+            if(!m_clock.sleep_until(end)) return;  // interrupted
+            publish_action(action::pause);         // terminal
         }
     }
 };

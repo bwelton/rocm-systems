@@ -524,9 +524,9 @@ TEST_F(roctx_client_control_test, multiple_target_regions)
     EXPECT_FALSE(client->get_trigger().should_write_markers());
 }
 
-// session::shutdown() clears subscribers + votes only; trigger state
+// session::shutdown() clears subscribers + actions only; trigger state
 // (e.g. the range filter) persists, since triggers are owned by the client.
-// With no votes recorded, the resolved state defaults back to active.
+// With no actions recorded, the resolved state defaults back to active.
 TEST_F(roctx_client_control_test, shutdown_clears_state)
 {
     auto client = make_client("Region 1");
@@ -864,11 +864,29 @@ protected:
     class other_trigger : public rocprofsys::control::trigger
     {
     public:
-        [[nodiscard]] std::string_view name() const noexcept override { return "other"; }
-        [[nodiscard]] rocprofsys::control::vote initial_vote() const noexcept override
+        explicit other_trigger(rocprofsys::control::session& sess)
+        : m_session{ sess }
         {
-            return rocprofsys::control::vote::active;
+            bind_action_setter(sess.register_trigger(*this));
         }
+
+        ~other_trigger() override { m_session.unregister_trigger(*this); }
+
+        other_trigger(const other_trigger&)            = delete;
+        other_trigger& operator=(const other_trigger&) = delete;
+        other_trigger(other_trigger&&)                 = delete;
+        other_trigger& operator=(other_trigger&&)      = delete;
+
+        [[nodiscard]] std::string_view name() const noexcept override { return "other"; }
+        [[nodiscard]] rocprofsys::control::action initial_action() const noexcept override
+        {
+            return rocprofsys::control::action::trace;
+        }
+
+        void set_action(rocprofsys::control::action a) const { publish_action(a); }
+
+    private:
+        rocprofsys::control::session& m_session;
     };
 
     std::unique_ptr<roctx_client_t> make_client(const std::string& regions = "")
@@ -887,8 +905,6 @@ protected:
                client.get_session()->is_active_excluding_trigger(
                    client.get_trigger().name());
     }
-
-    other_trigger m_other_trigger;
 };
 
 TEST_F(roctx_marker_gating_test, should_write_true_when_session_fully_active)
@@ -902,8 +918,8 @@ TEST_F(roctx_marker_gating_test, should_write_false_when_session_paused_by_other
     auto client  = make_client();
     auto session = client->get_session();
 
-    session->register_trigger(m_other_trigger);
-    session->publish_vote(m_other_trigger, rocprofsys::control::vote::paused);
+    other_trigger other{ *session };
+    other.set_action(rocprofsys::control::action::pause);
 
     ASSERT_TRUE(client->get_trigger().should_write_markers())
         << "the roctx trigger itself has no filter and is not paused - only the "

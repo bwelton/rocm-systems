@@ -12,31 +12,46 @@
 
 namespace
 {
+using rocprofsys::control::action;
 using rocprofsys::control::scope;
 using rocprofsys::control::session;
 using rocprofsys::control::subscriber;
 using rocprofsys::control::trigger;
-using rocprofsys::control::vote;
 
-// Minimal trigger stub: name/scope/initial_vote fixed at construction,
-// current_vote published on demand via the owning test.
+// Minimal trigger stub: name/scope/initial_action fixed at construction,
+// self-registers like a real trigger. set_action() lets the owning test
+// simulate a later action change (publish_action() is otherwise only
+// reachable from the trigger itself).
 class mock_trigger : public trigger
 {
 public:
-    mock_trigger(std::string name, scope event_scope, vote initial)
-    : m_name{ std::move(name) }
+    mock_trigger(session& sess, std::string name, scope event_scope, action initial)
+    : m_session{ sess }
+    , m_name{ std::move(name) }
     , m_scope{ event_scope }
     , m_initial{ initial }
-    {}
+    {
+        bind_action_setter(sess.register_trigger(*this));
+    }
+
+    ~mock_trigger() override { m_session.unregister_trigger(*this); }
+
+    mock_trigger(const mock_trigger&)            = delete;
+    mock_trigger& operator=(const mock_trigger&) = delete;
+    mock_trigger(mock_trigger&&)                 = delete;
+    mock_trigger& operator=(mock_trigger&&)      = delete;
 
     [[nodiscard]] std::string_view name() const noexcept override { return m_name; }
-    [[nodiscard]] vote  initial_vote() const noexcept override { return m_initial; }
-    [[nodiscard]] scope event_scope() const noexcept override { return m_scope; }
+    [[nodiscard]] action initial_action() const noexcept override { return m_initial; }
+    [[nodiscard]] scope  event_scope() const noexcept override { return m_scope; }
+
+    void set_action(action a) const { publish_action(a); }
 
 private:
+    session&    m_session;
     std::string m_name;
     scope       m_scope;
-    vote        m_initial;
+    action      m_initial;
 };
 
 class session_scope_test : public ::testing::Test
@@ -51,11 +66,9 @@ TEST_F(session_scope_test, subscriber_not_resumed_while_a_listened_scope_is_stil
     // Reproduces the scenario a scoped subscriber (e.g. "sampling", which
     // listens to both global and sampling_only) must not be resumed just
     // because ONE of its scopes cleared - it must wait for ALL of them.
-    mock_trigger global_trigger{ "global_trigger", scope::global, vote::paused };
-    mock_trigger sampling_trigger{ "sampling_trigger", scope::sampling_only,
-                                   vote::paused };
-    s.register_trigger(global_trigger);
-    s.register_trigger(sampling_trigger);
+    mock_trigger global_trigger{ s, "global_trigger", scope::global, action::pause };
+    mock_trigger sampling_trigger{ s, "sampling_trigger", scope::sampling_only,
+                                   action::pause };
 
     int resume_count = 0;
     int pause_count  = 0;
@@ -66,22 +79,20 @@ TEST_F(session_scope_test, subscriber_not_resumed_while_a_listened_scope_is_stil
 
     // Both scopes paused initially - resuming just the global scope must not
     // fire the subscriber's on_resume, since sampling_only is still paused.
-    s.publish_vote(global_trigger, vote::active);
+    global_trigger.set_action(action::trace);
     EXPECT_EQ(resume_count, 0);
 
     // Once the remaining scope (sampling_only) also clears, the subscriber
     // should resume exactly once.
-    s.publish_vote(sampling_trigger, vote::active);
+    sampling_trigger.set_action(action::trace);
     EXPECT_EQ(resume_count, 1);
 }
 
 TEST_F(session_scope_test, subscriber_paused_immediately_when_any_listened_scope_pauses)
 {
-    mock_trigger global_trigger{ "global_trigger", scope::global, vote::active };
-    mock_trigger sampling_trigger{ "sampling_trigger", scope::sampling_only,
-                                   vote::active };
-    s.register_trigger(global_trigger);
-    s.register_trigger(sampling_trigger);
+    mock_trigger global_trigger{ s, "global_trigger", scope::global, action::trace };
+    mock_trigger sampling_trigger{ s, "sampling_trigger", scope::sampling_only,
+                                   action::trace };
 
     int pause_count = 0;
     s.subscribe({ [&pause_count]() { ++pause_count; },
@@ -89,7 +100,7 @@ TEST_F(session_scope_test, subscriber_paused_immediately_when_any_listened_scope
                   "scoped_sub",
                   { scope::global, scope::sampling_only } });
 
-    s.publish_vote(sampling_trigger, vote::paused);
+    sampling_trigger.set_action(action::pause);
     EXPECT_EQ(pause_count, 1) << "any listened scope pausing must pause the subscriber";
 }
 
@@ -97,17 +108,16 @@ TEST_F(session_scope_test, single_scope_subscriber_unaffected_by_other_scope)
 {
     // A subscriber listening only to scope::global (the default) must be
     // unaffected by a scope::sampling_only trigger's transitions.
-    mock_trigger sampling_trigger{ "sampling_trigger", scope::sampling_only,
-                                   vote::active };
-    s.register_trigger(sampling_trigger);
+    mock_trigger sampling_trigger{ s, "sampling_trigger", scope::sampling_only,
+                                   action::trace };
 
     int pause_count  = 0;
     int resume_count = 0;
     s.subscribe({ [&pause_count]() { ++pause_count; },
                   [&resume_count]() { ++resume_count; }, "global_only_sub" });
 
-    s.publish_vote(sampling_trigger, vote::paused);
-    s.publish_vote(sampling_trigger, vote::active);
+    sampling_trigger.set_action(action::pause);
+    sampling_trigger.set_action(action::trace);
 
     EXPECT_EQ(pause_count, 0);
     EXPECT_EQ(resume_count, 0);
@@ -115,13 +125,11 @@ TEST_F(session_scope_test, single_scope_subscriber_unaffected_by_other_scope)
 
 TEST_F(session_scope_test, is_active_is_tracked_independently_per_scope)
 {
-    mock_trigger global_trigger{ "global_trigger", scope::global, vote::active };
-    mock_trigger sampling_trigger{ "sampling_trigger", scope::sampling_only,
-                                   vote::active };
-    s.register_trigger(global_trigger);
-    s.register_trigger(sampling_trigger);
+    mock_trigger global_trigger{ s, "global_trigger", scope::global, action::trace };
+    mock_trigger sampling_trigger{ s, "sampling_trigger", scope::sampling_only,
+                                   action::trace };
 
-    s.publish_vote(sampling_trigger, vote::paused);
+    sampling_trigger.set_action(action::pause);
 
     EXPECT_TRUE(s.is_active(scope::global));
     EXPECT_FALSE(s.is_active(scope::sampling_only));

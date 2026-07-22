@@ -115,7 +115,9 @@ uint32_t resolve_src_scalar(const amdgpu::Wavefront &wf, int ev) {
   if (ev == 250)
     return 0u; // NULL
   if (ev == 251)
-    return (wf.vcc() & (wf.wf_size() >= 64 ? ~0ULL : ((1ULL << wf.wf_size()) - 1ULL))) == 0 ? 1u : 0u; // VCCZ
+    return (wf.vcc() & (wf.wf_size() >= 64 ? ~0ULL : ((1ULL << wf.wf_size()) - 1ULL))) == 0
+               ? 1u
+               : 0u; // VCCZ
   if (ev == 252) {
     uint64_t active = wf.wf_size() >= 64 ? ~0ULL : ((1ULL << wf.wf_size()) - 1ULL);
     return (wf.exec() & active) == 0 ? 1u : 0u; // EXECZ
@@ -155,9 +157,8 @@ uint32_t resolve_src_scalar16(const amdgpu::Wavefront &wf, int ev) {
 // throwing. Used by Isa::simd_capable_value() to keep the SIMD fast
 // path off operands whose scalar broadcast would throw at runtime.
 bool can_resolve_src_scalar(int ev) {
-  return (ev >= 0 && ev <= 107) || (ev >= 108 && ev <= 123) ||
-         ev == 124 || ev == 125 || ev == 126 || ev == 127 ||
-         (ev >= 128 && ev <= 208) || ev == 230 || ev == 231 ||
+  return (ev >= 0 && ev <= 107) || (ev >= 108 && ev <= 123) || ev == 124 || ev == 125 ||
+         ev == 126 || ev == 127 || (ev >= 128 && ev <= 208) || ev == 230 || ev == 231 ||
          (ev >= 235 && ev <= 238) || (ev >= 240 && ev <= 253);
 }
 
@@ -165,15 +166,19 @@ uint64_t resolve_src_scalar64(const amdgpu::Wavefront &wf, int ev) {
   if (ev == 102)
     return wf.scratch_base();
   if (ev <= 105) {
-    uint32_t lo = amdgpu::RegisterAccess(wf).read_sgpr(wf.sgpr_alloc().base + static_cast<uint32_t>(ev));
-    uint32_t hi = amdgpu::RegisterAccess(wf).read_sgpr(wf.sgpr_alloc().base + static_cast<uint32_t>(ev + 1));
+    uint32_t lo =
+        amdgpu::RegisterAccess(wf).read_sgpr(wf.sgpr_alloc().base + static_cast<uint32_t>(ev));
+    uint32_t hi =
+        amdgpu::RegisterAccess(wf).read_sgpr(wf.sgpr_alloc().base + static_cast<uint32_t>(ev + 1));
     return static_cast<uint64_t>(hi) << 32 | lo;
   }
   if (ev == 106)
     return wf.vcc();
   if (ev >= 108 && ev <= 122) {
-    uint32_t lo = amdgpu::RegisterAccess(wf).read_sgpr(wf.sgpr_alloc().base + static_cast<uint32_t>(ev));
-    uint32_t hi = amdgpu::RegisterAccess(wf).read_sgpr(wf.sgpr_alloc().base + static_cast<uint32_t>(ev + 1));
+    uint32_t lo =
+        amdgpu::RegisterAccess(wf).read_sgpr(wf.sgpr_alloc().base + static_cast<uint32_t>(ev));
+    uint32_t hi =
+        amdgpu::RegisterAccess(wf).read_sgpr(wf.sgpr_alloc().base + static_cast<uint32_t>(ev + 1));
     return static_cast<uint64_t>(hi) << 32 | lo;
   }
   if (ev == 124)
@@ -267,8 +272,10 @@ void resolve_dst_write64(amdgpu::Wavefront &wf, int ev, uint64_t val) {
     return;
   }
   if (ev <= 105) {
-    amdgpu::RegisterAccess(wf).write_sgpr(wf.sgpr_alloc().base + static_cast<uint32_t>(ev), static_cast<uint32_t>(val));
-    amdgpu::RegisterAccess(wf).write_sgpr(wf.sgpr_alloc().base + static_cast<uint32_t>(ev + 1), static_cast<uint32_t>(val >> 32));
+    amdgpu::RegisterAccess(wf).write_sgpr(wf.sgpr_alloc().base + static_cast<uint32_t>(ev),
+                                          static_cast<uint32_t>(val));
+    amdgpu::RegisterAccess(wf).write_sgpr(wf.sgpr_alloc().base + static_cast<uint32_t>(ev + 1),
+                                          static_cast<uint32_t>(val >> 32));
     return;
   }
   if (ev == 106) {
@@ -276,8 +283,10 @@ void resolve_dst_write64(amdgpu::Wavefront &wf, int ev, uint64_t val) {
     return;
   }
   if (ev >= 108 && ev <= 122) {
-    amdgpu::RegisterAccess(wf).write_sgpr(wf.sgpr_alloc().base + static_cast<uint32_t>(ev), static_cast<uint32_t>(val));
-    amdgpu::RegisterAccess(wf).write_sgpr(wf.sgpr_alloc().base + static_cast<uint32_t>(ev + 1), static_cast<uint32_t>(val >> 32));
+    amdgpu::RegisterAccess(wf).write_sgpr(wf.sgpr_alloc().base + static_cast<uint32_t>(ev),
+                                          static_cast<uint32_t>(val));
+    amdgpu::RegisterAccess(wf).write_sgpr(wf.sgpr_alloc().base + static_cast<uint32_t>(ev + 1),
+                                          static_cast<uint32_t>(val >> 32));
     return;
   }
   if (ev == 124)
@@ -290,16 +299,12 @@ void resolve_dst_write64(amdgpu::Wavefront &wf, int ev, uint64_t val) {
 }
 
 bool is_vgpr_only_type(OperandType t) {
-  return t == OperandType::OPR_VGPR ||
-         t == OperandType::OPR_SRC_VGPR;
+  return t == OperandType::OPR_VGPR || t == OperandType::OPR_SRC_VGPR;
 }
 
 bool is_immediate_type(OperandType t) {
-  return t == OperandType::OPR_SIMM16 ||
-         t == OperandType::OPR_SIMM32 ||
-         t == OperandType::OPR_SIMM8 ||
-         t == OperandType::OPR_SIMM64 ||
-         t == OperandType::OPR_LABEL;
+  return t == OperandType::OPR_SIMM16 || t == OperandType::OPR_SIMM32 ||
+         t == OperandType::OPR_SIMM8 || t == OperandType::OPR_SIMM64 || t == OperandType::OPR_LABEL;
 }
 
 uint32_t vgpr_index(OperandType opr_type, int ev) {
@@ -313,7 +318,6 @@ uint64_t read_immediate64(OperandType opr_type, int ev) {
     return static_cast<uint64_t>(static_cast<uint32_t>(ev));
   return static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(ev)));
 }
-
 
 } // namespace
 
@@ -329,9 +333,8 @@ std::optional<uint32_t> Isa::resolved_vgpr_offset(OperandType opr_type, int ev) 
   return std::nullopt;
 }
 
-std::optional<uint32_t> Isa::resolved_vgpr_offset(const amdgpu::Wavefront &wf,
-                                                   OperandType opr_type, int ev,
-                                                   amdgpu::VgprMsbRole role) {
+std::optional<uint32_t> Isa::resolved_vgpr_offset(const amdgpu::Wavefront &wf, OperandType opr_type,
+                                                  int ev, amdgpu::VgprMsbRole role) {
   auto off = resolved_vgpr_offset(opr_type, ev);
   if (!off)
     return std::nullopt;
@@ -339,14 +342,12 @@ std::optional<uint32_t> Isa::resolved_vgpr_offset(const amdgpu::Wavefront &wf,
 }
 
 bool Isa::simd_capable_value(OperandType opr_type, int ev) {
-  return resolved_vgpr_offset(opr_type, ev).has_value() ||
-         is_immediate_type(opr_type) || can_resolve_src_scalar(ev);
+  return resolved_vgpr_offset(opr_type, ev).has_value() || is_immediate_type(opr_type) ||
+         can_resolve_src_scalar(ev);
 }
 
-uint32_t Isa::simd_broadcast_value(const amdgpu::Wavefront &wf, OperandType opr_type,
-                                   int ev) {
-  return is_immediate_type(opr_type) ? static_cast<uint32_t>(ev)
-                                     : resolve_src_scalar(wf, ev);
+uint32_t Isa::simd_broadcast_value(const amdgpu::Wavefront &wf, OperandType opr_type, int ev) {
+  return is_immediate_type(opr_type) ? static_cast<uint32_t>(ev) : resolve_src_scalar(wf, ev);
 }
 
 bool Operand::simd_capable_exec() const {
@@ -359,35 +360,32 @@ bool Operand::simd_capable_exec() const {
   return Isa::simd_capable_value(opr_type_, encoding_value_);
 }
 
-void Operand::read_lane_chunk_exec(const amdgpu::Wavefront &wf, uint32_t lane_base,
-                              uint32_t count, uint32_t *out) const {
+void Operand::read_lane_chunk_exec(const amdgpu::Wavefront &wf, uint32_t lane_base, uint32_t count,
+                                   uint32_t *out) const {
   if (delegate()) {
     amdgpu::RegisterAccess(wf).read_chunk(*delegate(), lane_base, count, out);
     return;
   }
-  if (packed_16bit_vgpr_source(packed_16bit_source_, size_bits_, opr_type_,
-                               encoding_value_)) {
+  if (packed_16bit_vgpr_source(packed_16bit_source_, size_bits_, opr_type_, encoding_value_)) {
     for (uint32_t i = 0; i < count; ++i)
       out[i] = read_lane_exec(wf, lane_base + i);
     return;
   }
   if (auto off = detail::resolved_vgpr_offset_for_operand<Isa>(wf, *this)) {
     uint32_t voff = wf.gpr_idx_en() ? amdgpu::apply_gpr_idx(wf, *off, false) : *off;
-    uint64_t lane_mask = count == 0 ? 0 : util::mask<uint64_t>(static_cast<int>(count)) << lane_base;
-    auto region = amdgpu::RegisterAccess(wf.cu()).read_vgpr_region(
-        wf.vgpr_alloc().base + voff, 1, lane_mask);
+    uint64_t lane_mask =
+        count == 0 ? 0 : util::mask<uint64_t>(static_cast<int>(count)) << lane_base;
+    auto region =
+        amdgpu::RegisterAccess(wf.cu()).read_vgpr_region(wf.vgpr_alloc().base + voff, 1, lane_mask);
     std::copy_n(region.lanes().begin() + lane_base, count, out);
     return;
   }
-  std::fill_n(out, count,
-              Isa::simd_broadcast_value(wf, opr_type_, encoding_value_));
+  std::fill_n(out, count, Isa::simd_broadcast_value(wf, opr_type_, encoding_value_));
 }
 
-void Operand::write_lane_chunk_exec(amdgpu::Wavefront &wf, uint32_t lane_base,
-                               uint32_t count, const uint32_t *vals,
-                               uint64_t mask) const {
-  if (packed_16bit_vgpr_dst(packed_16bit_dst_, size_bits_, opr_type_,
-                            encoding_value_)) {
+void Operand::write_lane_chunk_exec(amdgpu::Wavefront &wf, uint32_t lane_base, uint32_t count,
+                                    const uint32_t *vals, uint64_t mask) const {
+  if (packed_16bit_vgpr_dst(packed_16bit_dst_, size_bits_, opr_type_, encoding_value_)) {
     for (uint32_t i = 0; i < count; ++i)
       if (mask & (1ULL << i))
         write_lane_exec(wf, lane_base + i, vals[i]);
@@ -401,8 +399,7 @@ void Operand::write_lane_chunk_exec(amdgpu::Wavefront &wf, uint32_t lane_base,
   uint64_t full_mask = util::mask<uint64_t>(static_cast<int>(count));
   if ((mask & full_mask) == full_mask) {
     uint8_t *dst = wf.cu().raw_cu().raw_vgpr_data(reg);
-    std::memcpy(dst + lane_base * sizeof(uint32_t), vals,
-                count * sizeof(uint32_t));
+    std::memcpy(dst + lane_base * sizeof(uint32_t), vals, count * sizeof(uint32_t));
     return;
   }
   for (uint32_t i = 0; i < count; ++i)
@@ -411,7 +408,8 @@ void Operand::write_lane_chunk_exec(amdgpu::Wavefront &wf, uint32_t lane_base,
 }
 
 uint32_t Operand::read_scalar_exec(const amdgpu::Wavefront &wf) const {
-  if (delegate()) return amdgpu::RegisterAccess(wf).read_scalar(*delegate());
+  if (delegate())
+    return amdgpu::RegisterAccess(wf).read_scalar(*delegate());
   // Fieldless operands whose capability policy makes this
   // accessor inert (reads yield a benign 0, writes are no-ops).
   // Driven by the construction-time capability flags applied
@@ -426,7 +424,8 @@ uint32_t Operand::read_scalar_exec(const amdgpu::Wavefront &wf) const {
 }
 
 uint32_t Operand::read_lane_exec(const amdgpu::Wavefront &wf, uint32_t lane) const {
-  if (delegate()) return amdgpu::RegisterAccess(wf).read_lane(*delegate(), lane);
+  if (delegate())
+    return amdgpu::RegisterAccess(wf).read_lane(*delegate(), lane);
   // Fieldless operands whose capability policy makes this
   // accessor inert (reads yield a benign 0, writes are no-ops).
   // Driven by the construction-time capability flags applied
@@ -468,16 +467,17 @@ void Operand::write_lane_exec(amdgpu::Wavefront &wf, uint32_t lane, uint32_t val
   // via apply_fieldless_caps() (see fieldless_policy.py).
   if (!is_writable())
     return;
-if (auto packed = packed_16bit_vgpr_dst(packed_16bit_dst_, size_bits_, opr_type_, encoding_value_)) {
-  uint32_t off = packed->reg + (wf.vgpr_msb_for_role(vgpr_msb_role()) << 8);
-  uint32_t voff = wf.gpr_idx_en() ? amdgpu::apply_gpr_idx(wf, off, true) : off;
-  uint32_t idx = wf.vgpr_alloc().base + voff;
-  uint32_t old = amdgpu::RegisterAccess(wf.cu()).read_vgpr(idx, lane);
-  uint32_t keep_mask = packed->shift ? 0x0000ffffu : 0xffff0000u;
-  uint32_t merged = (old & keep_mask) | ((val & 0xffffu) << packed->shift);
-  amdgpu::RegisterAccess(wf.cu()).write_vgpr(idx, lane, merged);
-  return;
-}
+  if (auto packed =
+          packed_16bit_vgpr_dst(packed_16bit_dst_, size_bits_, opr_type_, encoding_value_)) {
+    uint32_t off = packed->reg + (wf.vgpr_msb_for_role(vgpr_msb_role()) << 8);
+    uint32_t voff = wf.gpr_idx_en() ? amdgpu::apply_gpr_idx(wf, off, true) : off;
+    uint32_t idx = wf.vgpr_alloc().base + voff;
+    uint32_t old = amdgpu::RegisterAccess(wf.cu()).read_vgpr(idx, lane);
+    uint32_t keep_mask = packed->shift ? 0x0000ffffu : 0xffff0000u;
+    uint32_t merged = (old & keep_mask) | ((val & 0xffffu) << packed->shift);
+    amdgpu::RegisterAccess(wf.cu()).write_vgpr(idx, lane, merged);
+    return;
+  }
   if (auto off = Isa::resolved_vgpr_offset(wf, opr_type_, encoding_value_, vgpr_msb_role())) {
     uint32_t voff = wf.gpr_idx_en() ? amdgpu::apply_gpr_idx(wf, *off, true) : *off;
     amdgpu::RegisterAccess(wf.cu()).write_vgpr(wf.vgpr_alloc().base + voff, lane, val);
@@ -487,7 +487,8 @@ if (auto packed = packed_16bit_vgpr_dst(packed_16bit_dst_, size_bits_, opr_type_
 }
 
 uint64_t Operand::read_lane64_exec(const amdgpu::Wavefront &wf, uint32_t lane) const {
-  if (delegate()) return amdgpu::RegisterAccess(wf).read_lane64(*delegate(), lane);
+  if (delegate())
+    return amdgpu::RegisterAccess(wf).read_lane64(*delegate(), lane);
   // Fieldless operands whose capability policy makes this
   // accessor inert (reads yield a benign 0, writes are no-ops).
   // Driven by the construction-time capability flags applied
@@ -547,32 +548,24 @@ void Operand::write_scalar64_exec(amdgpu::Wavefront &wf, uint64_t val) const {
   resolve_dst_write64(wf, encoding_value_, val);
 }
 
-std::optional<uint32_t>
-Operand::simd_vgpr_base_exec(const amdgpu::Wavefront &wf) const {
+std::optional<uint32_t> Operand::simd_vgpr_base_exec(const amdgpu::Wavefront &wf) const {
   if (auto off = detail::resolved_vgpr_offset_for_operand<Isa>(wf, *this))
-    return wf.vgpr_alloc().base +
-           (wf.gpr_idx_en() ? amdgpu::apply_gpr_idx(wf, *off, false) : *off);
+    return wf.vgpr_alloc().base + (wf.gpr_idx_en() ? amdgpu::apply_gpr_idx(wf, *off, false) : *off);
   return std::nullopt;
 }
 
-const amdgpu::VgprStorage *
-Operand::simd_vgpr_storage_exec(const amdgpu::Wavefront &wf) const {
+const amdgpu::VgprStorage *Operand::simd_vgpr_storage_exec(const amdgpu::Wavefront &wf) const {
   if (auto off = detail::resolved_vgpr_offset_for_operand<Isa>(wf, *this)) {
-    uint32_t voff =
-        wf.gpr_idx_en() ? amdgpu::apply_gpr_idx(wf, *off, false) : *off;
-    return &wf.cu().raw_cu().template raw_vgpr_reg<64>(
-        wf.vgpr_alloc().base + voff);
+    uint32_t voff = wf.gpr_idx_en() ? amdgpu::apply_gpr_idx(wf, *off, false) : *off;
+    return &wf.cu().raw_cu().template raw_vgpr_reg<64>(wf.vgpr_alloc().base + voff);
   }
   return nullptr;
 }
 
-amdgpu::VgprStorage *
-Operand::simd_vgpr_storage_mut_exec(amdgpu::Wavefront &wf) const {
+amdgpu::VgprStorage *Operand::simd_vgpr_storage_mut_exec(amdgpu::Wavefront &wf) const {
   if (auto off = detail::resolved_vgpr_offset_for_operand<Isa>(wf, *this)) {
-    uint32_t voff =
-        wf.gpr_idx_en() ? amdgpu::apply_gpr_idx(wf, *off, true) : *off;
-    return &wf.cu().raw_cu().template raw_vgpr_reg<64>(
-        wf.vgpr_alloc().base + voff);
+    uint32_t voff = wf.gpr_idx_en() ? amdgpu::apply_gpr_idx(wf, *off, true) : *off;
+    return &wf.cu().raw_cu().template raw_vgpr_reg<64>(wf.vgpr_alloc().base + voff);
   }
   return nullptr;
 }
@@ -580,8 +573,7 @@ Operand::simd_vgpr_storage_mut_exec(amdgpu::Wavefront &wf) const {
 amdgpu::ConstVgprStoragePair64
 Operand::simd_vgpr_storage64_exec(const amdgpu::Wavefront &wf) const {
   if (auto off = detail::resolved_vgpr_offset_for_operand<Isa>(wf, *this)) {
-    uint32_t voff =
-        wf.gpr_idx_en() ? amdgpu::apply_gpr_idx(wf, *off, false) : *off;
+    uint32_t voff = wf.gpr_idx_en() ? amdgpu::apply_gpr_idx(wf, *off, false) : *off;
     uint32_t reg = wf.vgpr_alloc().base + voff;
     return {&wf.cu().raw_cu().template raw_vgpr_reg<64>(reg),
             &wf.cu().raw_cu().template raw_vgpr_reg<64>(reg + 1)};
@@ -589,11 +581,9 @@ Operand::simd_vgpr_storage64_exec(const amdgpu::Wavefront &wf) const {
   return {nullptr, nullptr};
 }
 
-amdgpu::VgprStoragePair64
-Operand::simd_vgpr_storage64_mut_exec(amdgpu::Wavefront &wf) const {
+amdgpu::VgprStoragePair64 Operand::simd_vgpr_storage64_mut_exec(amdgpu::Wavefront &wf) const {
   if (auto off = detail::resolved_vgpr_offset_for_operand<Isa>(wf, *this)) {
-    uint32_t voff =
-        wf.gpr_idx_en() ? amdgpu::apply_gpr_idx(wf, *off, true) : *off;
+    uint32_t voff = wf.gpr_idx_en() ? amdgpu::apply_gpr_idx(wf, *off, true) : *off;
     uint32_t reg = wf.vgpr_alloc().base + voff;
     return {&wf.cu().raw_cu().template raw_vgpr_reg<64>(reg),
             &wf.cu().raw_cu().template raw_vgpr_reg<64>(reg + 1)};
@@ -601,46 +591,36 @@ Operand::simd_vgpr_storage64_mut_exec(amdgpu::Wavefront &wf) const {
   return {nullptr, nullptr};
 }
 
-void Operand::simd_notify_read_exec(const amdgpu::Wavefront &wf,
-                                    uint64_t lane_mask,
+void Operand::simd_notify_read_exec(const amdgpu::Wavefront &wf, uint64_t lane_mask,
                                     uint8_t byte_mask) const {
   if (auto off = detail::resolved_vgpr_offset_for_operand<Isa>(wf, *this)) {
-    uint32_t voff =
-        wf.gpr_idx_en() ? amdgpu::apply_gpr_idx(wf, *off, false) : *off;
-    wf.cu().raw_cu().notify_vgpr_read(
-        &wf, wf.vgpr_alloc().base + voff, lane_mask, byte_mask);
+    uint32_t voff = wf.gpr_idx_en() ? amdgpu::apply_gpr_idx(wf, *off, false) : *off;
+    wf.cu().raw_cu().notify_vgpr_read(&wf, wf.vgpr_alloc().base + voff, lane_mask, byte_mask);
   }
 }
 
-void Operand::simd_notify_read_mut_exec(amdgpu::Wavefront &wf,
-                                        uint64_t lane_mask,
+void Operand::simd_notify_read_mut_exec(amdgpu::Wavefront &wf, uint64_t lane_mask,
                                         uint8_t byte_mask) const {
   if (auto off = detail::resolved_vgpr_offset_for_operand<Isa>(wf, *this)) {
-    uint32_t voff =
-        wf.gpr_idx_en() ? amdgpu::apply_gpr_idx(wf, *off, true) : *off;
-    wf.cu().raw_cu().notify_vgpr_read(
-        &wf, wf.vgpr_alloc().base + voff, lane_mask, byte_mask);
+    uint32_t voff = wf.gpr_idx_en() ? amdgpu::apply_gpr_idx(wf, *off, true) : *off;
+    wf.cu().raw_cu().notify_vgpr_read(&wf, wf.vgpr_alloc().base + voff, lane_mask, byte_mask);
   }
 }
 
-void Operand::simd_notify_read64_exec(const amdgpu::Wavefront &wf,
-                                      uint64_t lane_mask,
+void Operand::simd_notify_read64_exec(const amdgpu::Wavefront &wf, uint64_t lane_mask,
                                       uint8_t byte_mask) const {
   if (auto off = detail::resolved_vgpr_offset_for_operand<Isa>(wf, *this)) {
-    uint32_t voff =
-        wf.gpr_idx_en() ? amdgpu::apply_gpr_idx(wf, *off, false) : *off;
+    uint32_t voff = wf.gpr_idx_en() ? amdgpu::apply_gpr_idx(wf, *off, false) : *off;
     uint32_t reg = wf.vgpr_alloc().base + voff;
     wf.cu().raw_cu().notify_vgpr_read(&wf, reg, lane_mask, byte_mask);
     wf.cu().raw_cu().notify_vgpr_read(&wf, reg + 1, lane_mask, byte_mask);
   }
 }
 
-void Operand::simd_notify_read64_mut_exec(amdgpu::Wavefront &wf,
-                                          uint64_t lane_mask,
+void Operand::simd_notify_read64_mut_exec(amdgpu::Wavefront &wf, uint64_t lane_mask,
                                           uint8_t byte_mask) const {
   if (auto off = detail::resolved_vgpr_offset_for_operand<Isa>(wf, *this)) {
-    uint32_t voff =
-        wf.gpr_idx_en() ? amdgpu::apply_gpr_idx(wf, *off, true) : *off;
+    uint32_t voff = wf.gpr_idx_en() ? amdgpu::apply_gpr_idx(wf, *off, true) : *off;
     uint32_t reg = wf.vgpr_alloc().base + voff;
     wf.cu().raw_cu().notify_vgpr_read(&wf, reg, lane_mask, byte_mask);
     wf.cu().raw_cu().notify_vgpr_read(&wf, reg + 1, lane_mask, byte_mask);
@@ -649,26 +629,16 @@ void Operand::simd_notify_read64_mut_exec(amdgpu::Wavefront &wf,
 
 const bool Operand::execution_backend_registered_ = [] {
   execution_backend() = ExecutionBackend{
-      &Operand::simd_capable_exec,
-      &Operand::read_lane_chunk_exec,
-      &Operand::write_lane_chunk_exec,
-      &Operand::read_scalar_exec,
-      &Operand::read_lane_exec,
-      &Operand::write_scalar_exec,
-      &Operand::write_lane_exec,
-      &Operand::read_lane64_exec,
-      &Operand::write_lane64_exec,
-      &Operand::read_scalar64_exec,
-      &Operand::write_scalar64_exec,
-      &Operand::simd_vgpr_base_exec,
-      &Operand::simd_vgpr_storage_exec,
-      &Operand::simd_vgpr_storage_mut_exec,
-      &Operand::simd_vgpr_storage64_exec,
-      &Operand::simd_vgpr_storage64_mut_exec,
-      &Operand::simd_notify_read_exec,
-      &Operand::simd_notify_read_mut_exec,
-      &Operand::simd_notify_read64_exec,
-      &Operand::simd_notify_read64_mut_exec,
+      &Operand::simd_capable_exec,        &Operand::read_lane_chunk_exec,
+      &Operand::write_lane_chunk_exec,    &Operand::read_scalar_exec,
+      &Operand::read_lane_exec,           &Operand::write_scalar_exec,
+      &Operand::write_lane_exec,          &Operand::read_lane64_exec,
+      &Operand::write_lane64_exec,        &Operand::read_scalar64_exec,
+      &Operand::write_scalar64_exec,      &Operand::simd_vgpr_base_exec,
+      &Operand::simd_vgpr_storage_exec,   &Operand::simd_vgpr_storage_mut_exec,
+      &Operand::simd_vgpr_storage64_exec, &Operand::simd_vgpr_storage64_mut_exec,
+      &Operand::simd_notify_read_exec,    &Operand::simd_notify_read_mut_exec,
+      &Operand::simd_notify_read64_exec,  &Operand::simd_notify_read64_mut_exec,
   };
   return true;
 }();

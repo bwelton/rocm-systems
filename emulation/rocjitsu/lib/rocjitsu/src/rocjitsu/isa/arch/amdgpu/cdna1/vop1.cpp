@@ -5,27 +5,30 @@
 // See lib/python/amdisa/README.md for regeneration instructions.
 
 #include "rocjitsu/isa/arch/amdgpu/cdna1/vop1.h"
-#include "util/except.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/dpp_sdwa_ops.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/execute_shared.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/transcendental.h"
+#include "rocjitsu/vm/amdgpu/register_access.h"
 #include "rocjitsu/vm/amdgpu/wavefront.h"
 #include "util/data_types.h"
+#include "util/except.h"
 #include <algorithm>
 #include <bit>
 #include <cmath>
 #include <limits>
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/isa/arch/amdgpu/shared/dpp_sdwa_ops.h"
-#include "rocjitsu/isa/arch/amdgpu/shared/execute_shared.h"
 
 namespace rocjitsu {
 namespace cdna1 {
 
-VNopVop1::VNopVop1(const MachineInst *inst) : Vop1("v_nop_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VNopVop1>()) {num_src_ = 0;num_dst_ = 0;}
+VNopVop1::VNopVop1(const MachineInst *inst)
+    : Vop1("v_nop_e32", reinterpret_cast<const OpEncoding *>(inst), make_exec_fn<VNopVop1>()) {
+  num_src_ = 0;
+  num_dst_ = 0;
+}
 
 void VNopVop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -33,9 +36,8 @@ void VNopVop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -43,33 +45,32 @@ void VNopVop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
   amdgpu::execute_v_nop_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -77,7 +78,8 @@ void VNopVop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -85,12 +87,47 @@ void VNopVop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VMovB32Vop1::VMovB32Vop1(const MachineInst *inst) : Vop1("v_mov_b32_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VMovB32Vop1>()), vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(32, OperandType::OPR_SIMM32, static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VMovB32Vop1::VMovB32Vop1(const MachineInst *inst)
+    : Vop1("v_mov_b32_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VMovB32Vop1>()),
+      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        32, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VMovB32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -98,9 +135,8 @@ void VMovB32Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -108,34 +144,34 @@ void VMovB32Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_mov_b32_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -144,7 +180,8 @@ void VMovB32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -152,12 +189,47 @@ void VMovB32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VReadfirstlaneB32Vop1::VReadfirstlaneB32Vop1(const MachineInst *inst) : Vop1("v_readfirstlane_b32_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VReadfirstlaneB32Vop1>()), vdst(32, OperandType::OPR_SREG_NOVCC, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(32, OperandType::OPR_SRC_VGPR, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(32, OperandType::OPR_SIMM32, static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VReadfirstlaneB32Vop1::VReadfirstlaneB32Vop1(const MachineInst *inst)
+    : Vop1("v_readfirstlane_b32_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VReadfirstlaneB32Vop1>()),
+      vdst(32, OperandType::OPR_SREG_NOVCC, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(32, OperandType::OPR_SRC_VGPR, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        32, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VReadfirstlaneB32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -165,9 +237,8 @@ void VReadfirstlaneB32Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -175,22 +246,24 @@ void VReadfirstlaneB32Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   uint64_t exec = wf.exec();
   uint32_t val = 0;
   for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
@@ -201,16 +274,14 @@ void VReadfirstlaneB32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
   amdgpu::RegisterAccess(wf).write_scalar(vdst, val);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -219,7 +290,8 @@ void VReadfirstlaneB32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -227,12 +299,49 @@ void VReadfirstlaneB32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VCvtI32F64Vop1::VCvtI32F64Vop1(const MachineInst *inst) : Vop1("v_cvt_i32_f64_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VCvtI32F64Vop1>()), vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(64, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(64, OperandType::OPR_SIMM32, (static_cast<uint64_t>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32) << 32), true);if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(64, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(64, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VCvtI32F64Vop1::VCvtI32F64Vop1(const MachineInst *inst)
+    : Vop1("v_cvt_i32_f64_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VCvtI32F64Vop1>()),
+      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(64, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        64, OperandType::OPR_SIMM32,
+        (static_cast<uint64_t>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32)
+         << 32),
+        true);
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(64, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(64, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VCvtI32F64Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -240,9 +349,8 @@ void VCvtI32F64Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -250,34 +358,34 @@ void VCvtI32F64Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_cvt_i32_f64_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -286,7 +394,8 @@ void VCvtI32F64Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -294,12 +403,47 @@ void VCvtI32F64Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VCvtF64I32Vop1::VCvtF64I32Vop1(const MachineInst *inst) : Vop1("v_cvt_f64_i32_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VCvtF64I32Vop1>()), vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(32, OperandType::OPR_SIMM32, static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VCvtF64I32Vop1::VCvtF64I32Vop1(const MachineInst *inst)
+    : Vop1("v_cvt_f64_i32_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VCvtF64I32Vop1>()),
+      vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        32, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VCvtF64I32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint64_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -307,9 +451,8 @@ void VCvtF64I32Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr64(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -317,34 +460,34 @@ void VCvtF64I32Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_cvt_f64_i32_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr64(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr64(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -353,7 +496,8 @@ void VCvtF64I32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -361,12 +505,47 @@ void VCvtF64I32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VCvtF32I32Vop1::VCvtF32I32Vop1(const MachineInst *inst) : Vop1("v_cvt_f32_i32_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VCvtF32I32Vop1>()), vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(32, OperandType::OPR_SIMM32, static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VCvtF32I32Vop1::VCvtF32I32Vop1(const MachineInst *inst)
+    : Vop1("v_cvt_f32_i32_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VCvtF32I32Vop1>()),
+      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        32, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VCvtF32I32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -374,9 +553,8 @@ void VCvtF32I32Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -384,34 +562,34 @@ void VCvtF32I32Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_cvt_f32_i32_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -420,7 +598,8 @@ void VCvtF32I32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -428,12 +607,47 @@ void VCvtF32I32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VCvtF32U32Vop1::VCvtF32U32Vop1(const MachineInst *inst) : Vop1("v_cvt_f32_u32_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VCvtF32U32Vop1>()), vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(32, OperandType::OPR_SIMM32, static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VCvtF32U32Vop1::VCvtF32U32Vop1(const MachineInst *inst)
+    : Vop1("v_cvt_f32_u32_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VCvtF32U32Vop1>()),
+      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        32, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VCvtF32U32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -441,9 +655,8 @@ void VCvtF32U32Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -451,34 +664,34 @@ void VCvtF32U32Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_cvt_f32_u32_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -487,7 +700,8 @@ void VCvtF32U32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -495,12 +709,47 @@ void VCvtF32U32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VCvtU32F32Vop1::VCvtU32F32Vop1(const MachineInst *inst) : Vop1("v_cvt_u32_f32_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VCvtU32F32Vop1>()), vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(32, OperandType::OPR_SIMM32, static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VCvtU32F32Vop1::VCvtU32F32Vop1(const MachineInst *inst)
+    : Vop1("v_cvt_u32_f32_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VCvtU32F32Vop1>()),
+      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        32, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VCvtU32F32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -508,9 +757,8 @@ void VCvtU32F32Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -518,34 +766,34 @@ void VCvtU32F32Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_cvt_u32_f32_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -554,7 +802,8 @@ void VCvtU32F32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -562,12 +811,47 @@ void VCvtU32F32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VCvtI32F32Vop1::VCvtI32F32Vop1(const MachineInst *inst) : Vop1("v_cvt_i32_f32_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VCvtI32F32Vop1>()), vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(32, OperandType::OPR_SIMM32, static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VCvtI32F32Vop1::VCvtI32F32Vop1(const MachineInst *inst)
+    : Vop1("v_cvt_i32_f32_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VCvtI32F32Vop1>()),
+      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        32, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VCvtI32F32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -575,9 +859,8 @@ void VCvtI32F32Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -585,34 +868,34 @@ void VCvtI32F32Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_cvt_i32_f32_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -621,7 +904,8 @@ void VCvtI32F32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -629,7 +913,43 @@ void VCvtI32F32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VCvtF16F32Vop1::VCvtF16F32Vop1(const MachineInst *inst) : Vop1("v_cvt_f16_f32_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VCvtF16F32Vop1>()), vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(32, OperandType::OPR_SIMM32, static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VCvtF16F32Vop1::VCvtF16F32Vop1(const MachineInst *inst)
+    : Vop1("v_cvt_f16_f32_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VCvtF16F32Vop1>()),
+      vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        32, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VCvtF16F32Vop1::implicit_uses(RegisterSet &uses) const {
   Vop1::implicit_uses(uses);
@@ -639,8 +959,7 @@ void VCvtF16F32Vop1::implicit_uses(RegisterSet &uses) const {
 
 void VCvtF16F32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -648,9 +967,8 @@ void VCvtF16F32Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -658,34 +976,34 @@ void VCvtF16F32Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_cvt_f16_f32_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -694,7 +1012,8 @@ void VCvtF16F32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -702,12 +1021,48 @@ void VCvtF16F32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VCvtF32F16Vop1::VCvtF32F16Vop1(const MachineInst *inst) : Vop1("v_cvt_f32_f16_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VCvtF32F16Vop1>()), vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(16, OperandType::OPR_SIMM32, static_cast<int>((reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(16, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VCvtF32F16Vop1::VCvtF32F16Vop1(const MachineInst *inst)
+    : Vop1("v_cvt_f32_f16_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VCvtF32F16Vop1>()),
+      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 =
+        Operand(16, OperandType::OPR_SIMM32,
+                static_cast<int>((
+                    reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(16, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VCvtF32F16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -715,9 +1070,8 @@ void VCvtF32F16Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -725,34 +1079,34 @@ void VCvtF32F16Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_cvt_f32_f16_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -761,7 +1115,8 @@ void VCvtF32F16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -769,12 +1124,47 @@ void VCvtF32F16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VCvtRpiI32F32Vop1::VCvtRpiI32F32Vop1(const MachineInst *inst) : Vop1("v_cvt_rpi_i32_f32_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VCvtRpiI32F32Vop1>()), vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(32, OperandType::OPR_SIMM32, static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VCvtRpiI32F32Vop1::VCvtRpiI32F32Vop1(const MachineInst *inst)
+    : Vop1("v_cvt_rpi_i32_f32_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VCvtRpiI32F32Vop1>()),
+      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        32, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VCvtRpiI32F32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -782,9 +1172,8 @@ void VCvtRpiI32F32Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -792,34 +1181,34 @@ void VCvtRpiI32F32Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_cvt_rpi_i32_f32_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -828,7 +1217,8 @@ void VCvtRpiI32F32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -836,12 +1226,47 @@ void VCvtRpiI32F32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VCvtFlrI32F32Vop1::VCvtFlrI32F32Vop1(const MachineInst *inst) : Vop1("v_cvt_flr_i32_f32_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VCvtFlrI32F32Vop1>()), vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(32, OperandType::OPR_SIMM32, static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VCvtFlrI32F32Vop1::VCvtFlrI32F32Vop1(const MachineInst *inst)
+    : Vop1("v_cvt_flr_i32_f32_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VCvtFlrI32F32Vop1>()),
+      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        32, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VCvtFlrI32F32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -849,9 +1274,8 @@ void VCvtFlrI32F32Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -859,34 +1283,34 @@ void VCvtFlrI32F32Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_cvt_flr_i32_f32_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -895,7 +1319,8 @@ void VCvtFlrI32F32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -903,12 +1328,47 @@ void VCvtFlrI32F32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VCvtOffF32I4Vop1::VCvtOffF32I4Vop1(const MachineInst *inst) : Vop1("v_cvt_off_f32_i4_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VCvtOffF32I4Vop1>()), vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(32, OperandType::OPR_SIMM32, static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VCvtOffF32I4Vop1::VCvtOffF32I4Vop1(const MachineInst *inst)
+    : Vop1("v_cvt_off_f32_i4_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VCvtOffF32I4Vop1>()),
+      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        32, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VCvtOffF32I4Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -916,9 +1376,8 @@ void VCvtOffF32I4Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -926,34 +1385,34 @@ void VCvtOffF32I4Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_cvt_off_f32_i4_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -962,7 +1421,8 @@ void VCvtOffF32I4Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -972,7 +1432,8 @@ void VCvtOffF32I4Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       float fv = std::bit_cast<float>(dv);
       fv = std::clamp(fv, 0.0f, 1.0f);
@@ -981,12 +1442,49 @@ void VCvtOffF32I4Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VCvtF32F64Vop1::VCvtF32F64Vop1(const MachineInst *inst) : Vop1("v_cvt_f32_f64_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VCvtF32F64Vop1>()), vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(64, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(64, OperandType::OPR_SIMM32, (static_cast<uint64_t>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32) << 32), true);if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(64, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(64, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VCvtF32F64Vop1::VCvtF32F64Vop1(const MachineInst *inst)
+    : Vop1("v_cvt_f32_f64_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VCvtF32F64Vop1>()),
+      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(64, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        64, OperandType::OPR_SIMM32,
+        (static_cast<uint64_t>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32)
+         << 32),
+        true);
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(64, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(64, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VCvtF32F64Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -994,9 +1492,8 @@ void VCvtF32F64Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -1004,34 +1501,34 @@ void VCvtF32F64Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_cvt_f32_f64_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -1040,7 +1537,8 @@ void VCvtF32F64Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -1048,12 +1546,47 @@ void VCvtF32F64Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VCvtF64F32Vop1::VCvtF64F32Vop1(const MachineInst *inst) : Vop1("v_cvt_f64_f32_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VCvtF64F32Vop1>()), vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(32, OperandType::OPR_SIMM32, static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VCvtF64F32Vop1::VCvtF64F32Vop1(const MachineInst *inst)
+    : Vop1("v_cvt_f64_f32_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VCvtF64F32Vop1>()),
+      vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        32, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VCvtF64F32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint64_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -1061,9 +1594,8 @@ void VCvtF64F32Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr64(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -1071,34 +1603,34 @@ void VCvtF64F32Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_cvt_f64_f32_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr64(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr64(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -1107,7 +1639,8 @@ void VCvtF64F32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -1115,12 +1648,47 @@ void VCvtF64F32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VCvtF32Ubyte0Vop1::VCvtF32Ubyte0Vop1(const MachineInst *inst) : Vop1("v_cvt_f32_ubyte0_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VCvtF32Ubyte0Vop1>()), vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(32, OperandType::OPR_SIMM32, static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VCvtF32Ubyte0Vop1::VCvtF32Ubyte0Vop1(const MachineInst *inst)
+    : Vop1("v_cvt_f32_ubyte0_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VCvtF32Ubyte0Vop1>()),
+      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        32, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VCvtF32Ubyte0Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -1128,9 +1696,8 @@ void VCvtF32Ubyte0Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -1138,34 +1705,34 @@ void VCvtF32Ubyte0Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_cvt_f32_ubyte0_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -1174,7 +1741,8 @@ void VCvtF32Ubyte0Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -1182,12 +1750,47 @@ void VCvtF32Ubyte0Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VCvtF32Ubyte1Vop1::VCvtF32Ubyte1Vop1(const MachineInst *inst) : Vop1("v_cvt_f32_ubyte1_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VCvtF32Ubyte1Vop1>()), vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(32, OperandType::OPR_SIMM32, static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VCvtF32Ubyte1Vop1::VCvtF32Ubyte1Vop1(const MachineInst *inst)
+    : Vop1("v_cvt_f32_ubyte1_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VCvtF32Ubyte1Vop1>()),
+      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        32, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VCvtF32Ubyte1Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -1195,9 +1798,8 @@ void VCvtF32Ubyte1Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -1205,34 +1807,34 @@ void VCvtF32Ubyte1Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_cvt_f32_ubyte1_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -1241,7 +1843,8 @@ void VCvtF32Ubyte1Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -1249,12 +1852,47 @@ void VCvtF32Ubyte1Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VCvtF32Ubyte2Vop1::VCvtF32Ubyte2Vop1(const MachineInst *inst) : Vop1("v_cvt_f32_ubyte2_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VCvtF32Ubyte2Vop1>()), vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(32, OperandType::OPR_SIMM32, static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VCvtF32Ubyte2Vop1::VCvtF32Ubyte2Vop1(const MachineInst *inst)
+    : Vop1("v_cvt_f32_ubyte2_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VCvtF32Ubyte2Vop1>()),
+      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        32, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VCvtF32Ubyte2Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -1262,9 +1900,8 @@ void VCvtF32Ubyte2Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -1272,34 +1909,34 @@ void VCvtF32Ubyte2Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_cvt_f32_ubyte2_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -1308,7 +1945,8 @@ void VCvtF32Ubyte2Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -1316,12 +1954,47 @@ void VCvtF32Ubyte2Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VCvtF32Ubyte3Vop1::VCvtF32Ubyte3Vop1(const MachineInst *inst) : Vop1("v_cvt_f32_ubyte3_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VCvtF32Ubyte3Vop1>()), vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(32, OperandType::OPR_SIMM32, static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VCvtF32Ubyte3Vop1::VCvtF32Ubyte3Vop1(const MachineInst *inst)
+    : Vop1("v_cvt_f32_ubyte3_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VCvtF32Ubyte3Vop1>()),
+      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        32, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VCvtF32Ubyte3Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -1329,9 +2002,8 @@ void VCvtF32Ubyte3Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -1339,34 +2011,34 @@ void VCvtF32Ubyte3Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_cvt_f32_ubyte3_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -1375,7 +2047,8 @@ void VCvtF32Ubyte3Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -1383,12 +2056,49 @@ void VCvtF32Ubyte3Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VCvtU32F64Vop1::VCvtU32F64Vop1(const MachineInst *inst) : Vop1("v_cvt_u32_f64_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VCvtU32F64Vop1>()), vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(64, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(64, OperandType::OPR_SIMM32, (static_cast<uint64_t>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32) << 32), true);if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(64, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(64, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VCvtU32F64Vop1::VCvtU32F64Vop1(const MachineInst *inst)
+    : Vop1("v_cvt_u32_f64_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VCvtU32F64Vop1>()),
+      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(64, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        64, OperandType::OPR_SIMM32,
+        (static_cast<uint64_t>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32)
+         << 32),
+        true);
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(64, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(64, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VCvtU32F64Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -1396,9 +2106,8 @@ void VCvtU32F64Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -1406,34 +2115,34 @@ void VCvtU32F64Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_cvt_u32_f64_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -1442,7 +2151,8 @@ void VCvtU32F64Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -1450,12 +2160,47 @@ void VCvtU32F64Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VCvtF64U32Vop1::VCvtF64U32Vop1(const MachineInst *inst) : Vop1("v_cvt_f64_u32_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VCvtF64U32Vop1>()), vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(32, OperandType::OPR_SIMM32, static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VCvtF64U32Vop1::VCvtF64U32Vop1(const MachineInst *inst)
+    : Vop1("v_cvt_f64_u32_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VCvtF64U32Vop1>()),
+      vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        32, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VCvtF64U32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint64_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -1463,9 +2208,8 @@ void VCvtF64U32Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr64(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -1473,34 +2217,34 @@ void VCvtF64U32Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_cvt_f64_u32_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr64(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr64(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -1509,7 +2253,8 @@ void VCvtF64U32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -1517,12 +2262,49 @@ void VCvtF64U32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VTruncF64Vop1::VTruncF64Vop1(const MachineInst *inst) : Vop1("v_trunc_f64_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VTruncF64Vop1>()), vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(64, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(64, OperandType::OPR_SIMM32, (static_cast<uint64_t>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32) << 32), true);if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(64, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(64, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VTruncF64Vop1::VTruncF64Vop1(const MachineInst *inst)
+    : Vop1("v_trunc_f64_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VTruncF64Vop1>()),
+      vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(64, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        64, OperandType::OPR_SIMM32,
+        (static_cast<uint64_t>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32)
+         << 32),
+        true);
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(64, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(64, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VTruncF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint64_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -1530,9 +2312,8 @@ void VTruncF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr64(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -1540,34 +2321,34 @@ void VTruncF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_trunc_f64_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr64(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr64(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -1576,7 +2357,8 @@ void VTruncF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -1586,7 +2368,8 @@ void VTruncF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       float fv = std::bit_cast<float>(dv);
       fv = std::clamp(fv, 0.0f, 1.0f);
@@ -1595,12 +2378,49 @@ void VTruncF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VCeilF64Vop1::VCeilF64Vop1(const MachineInst *inst) : Vop1("v_ceil_f64_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VCeilF64Vop1>()), vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(64, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(64, OperandType::OPR_SIMM32, (static_cast<uint64_t>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32) << 32), true);if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(64, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(64, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VCeilF64Vop1::VCeilF64Vop1(const MachineInst *inst)
+    : Vop1("v_ceil_f64_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VCeilF64Vop1>()),
+      vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(64, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        64, OperandType::OPR_SIMM32,
+        (static_cast<uint64_t>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32)
+         << 32),
+        true);
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(64, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(64, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VCeilF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint64_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -1608,9 +2428,8 @@ void VCeilF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr64(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -1618,34 +2437,34 @@ void VCeilF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_ceil_f64_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr64(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr64(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -1654,7 +2473,8 @@ void VCeilF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -1664,7 +2484,8 @@ void VCeilF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       float fv = std::bit_cast<float>(dv);
       fv = std::clamp(fv, 0.0f, 1.0f);
@@ -1673,12 +2494,49 @@ void VCeilF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VRndneF64Vop1::VRndneF64Vop1(const MachineInst *inst) : Vop1("v_rndne_f64_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VRndneF64Vop1>()), vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(64, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(64, OperandType::OPR_SIMM32, (static_cast<uint64_t>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32) << 32), true);if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(64, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(64, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VRndneF64Vop1::VRndneF64Vop1(const MachineInst *inst)
+    : Vop1("v_rndne_f64_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VRndneF64Vop1>()),
+      vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(64, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        64, OperandType::OPR_SIMM32,
+        (static_cast<uint64_t>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32)
+         << 32),
+        true);
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(64, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(64, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VRndneF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint64_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -1686,9 +2544,8 @@ void VRndneF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr64(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -1696,34 +2553,34 @@ void VRndneF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_rndne_f64_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr64(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr64(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -1732,7 +2589,8 @@ void VRndneF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -1742,7 +2600,8 @@ void VRndneF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       float fv = std::bit_cast<float>(dv);
       fv = std::clamp(fv, 0.0f, 1.0f);
@@ -1751,12 +2610,49 @@ void VRndneF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VFloorF64Vop1::VFloorF64Vop1(const MachineInst *inst) : Vop1("v_floor_f64_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VFloorF64Vop1>()), vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(64, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(64, OperandType::OPR_SIMM32, (static_cast<uint64_t>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32) << 32), true);if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(64, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(64, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VFloorF64Vop1::VFloorF64Vop1(const MachineInst *inst)
+    : Vop1("v_floor_f64_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VFloorF64Vop1>()),
+      vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(64, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        64, OperandType::OPR_SIMM32,
+        (static_cast<uint64_t>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32)
+         << 32),
+        true);
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(64, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(64, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VFloorF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint64_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -1764,9 +2660,8 @@ void VFloorF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr64(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -1774,34 +2669,34 @@ void VFloorF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_floor_f64_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr64(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr64(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -1810,7 +2705,8 @@ void VFloorF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -1820,7 +2716,8 @@ void VFloorF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       float fv = std::bit_cast<float>(dv);
       fv = std::clamp(fv, 0.0f, 1.0f);
@@ -1829,12 +2726,47 @@ void VFloorF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VFractF32Vop1::VFractF32Vop1(const MachineInst *inst) : Vop1("v_fract_f32_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VFractF32Vop1>()), vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(32, OperandType::OPR_SIMM32, static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VFractF32Vop1::VFractF32Vop1(const MachineInst *inst)
+    : Vop1("v_fract_f32_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VFractF32Vop1>()),
+      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        32, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VFractF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -1842,9 +2774,8 @@ void VFractF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -1852,34 +2783,34 @@ void VFractF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_fract_f32_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -1888,7 +2819,8 @@ void VFractF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -1898,7 +2830,8 @@ void VFractF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       float fv = std::bit_cast<float>(dv);
       fv = std::clamp(fv, 0.0f, 1.0f);
@@ -1907,12 +2840,47 @@ void VFractF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VTruncF32Vop1::VTruncF32Vop1(const MachineInst *inst) : Vop1("v_trunc_f32_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VTruncF32Vop1>()), vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(32, OperandType::OPR_SIMM32, static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VTruncF32Vop1::VTruncF32Vop1(const MachineInst *inst)
+    : Vop1("v_trunc_f32_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VTruncF32Vop1>()),
+      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        32, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VTruncF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -1920,9 +2888,8 @@ void VTruncF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -1930,34 +2897,34 @@ void VTruncF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_trunc_f32_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -1966,7 +2933,8 @@ void VTruncF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -1976,7 +2944,8 @@ void VTruncF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       float fv = std::bit_cast<float>(dv);
       fv = std::clamp(fv, 0.0f, 1.0f);
@@ -1985,12 +2954,47 @@ void VTruncF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VCeilF32Vop1::VCeilF32Vop1(const MachineInst *inst) : Vop1("v_ceil_f32_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VCeilF32Vop1>()), vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(32, OperandType::OPR_SIMM32, static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VCeilF32Vop1::VCeilF32Vop1(const MachineInst *inst)
+    : Vop1("v_ceil_f32_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VCeilF32Vop1>()),
+      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        32, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VCeilF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -1998,9 +3002,8 @@ void VCeilF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -2008,34 +3011,34 @@ void VCeilF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_ceil_f32_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -2044,7 +3047,8 @@ void VCeilF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -2054,7 +3058,8 @@ void VCeilF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       float fv = std::bit_cast<float>(dv);
       fv = std::clamp(fv, 0.0f, 1.0f);
@@ -2063,12 +3068,47 @@ void VCeilF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VRndneF32Vop1::VRndneF32Vop1(const MachineInst *inst) : Vop1("v_rndne_f32_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VRndneF32Vop1>()), vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(32, OperandType::OPR_SIMM32, static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VRndneF32Vop1::VRndneF32Vop1(const MachineInst *inst)
+    : Vop1("v_rndne_f32_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VRndneF32Vop1>()),
+      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        32, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VRndneF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -2076,9 +3116,8 @@ void VRndneF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -2086,34 +3125,34 @@ void VRndneF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_rndne_f32_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -2122,7 +3161,8 @@ void VRndneF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -2132,7 +3172,8 @@ void VRndneF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       float fv = std::bit_cast<float>(dv);
       fv = std::clamp(fv, 0.0f, 1.0f);
@@ -2141,12 +3182,47 @@ void VRndneF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VFloorF32Vop1::VFloorF32Vop1(const MachineInst *inst) : Vop1("v_floor_f32_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VFloorF32Vop1>()), vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(32, OperandType::OPR_SIMM32, static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VFloorF32Vop1::VFloorF32Vop1(const MachineInst *inst)
+    : Vop1("v_floor_f32_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VFloorF32Vop1>()),
+      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        32, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VFloorF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -2154,9 +3230,8 @@ void VFloorF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -2164,34 +3239,34 @@ void VFloorF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_floor_f32_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -2200,7 +3275,8 @@ void VFloorF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -2210,7 +3286,8 @@ void VFloorF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       float fv = std::bit_cast<float>(dv);
       fv = std::clamp(fv, 0.0f, 1.0f);
@@ -2219,12 +3296,47 @@ void VFloorF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VExpF32Vop1::VExpF32Vop1(const MachineInst *inst) : Vop1("v_exp_f32_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VExpF32Vop1>()), vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(32, OperandType::OPR_SIMM32, static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VExpF32Vop1::VExpF32Vop1(const MachineInst *inst)
+    : Vop1("v_exp_f32_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VExpF32Vop1>()),
+      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        32, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VExpF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -2232,9 +3344,8 @@ void VExpF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -2242,34 +3353,34 @@ void VExpF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_exp_f32_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -2278,7 +3389,8 @@ void VExpF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -2288,7 +3400,8 @@ void VExpF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       float fv = std::bit_cast<float>(dv);
       fv = std::clamp(fv, 0.0f, 1.0f);
@@ -2297,12 +3410,47 @@ void VExpF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VLogF32Vop1::VLogF32Vop1(const MachineInst *inst) : Vop1("v_log_f32_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VLogF32Vop1>()), vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(32, OperandType::OPR_SIMM32, static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VLogF32Vop1::VLogF32Vop1(const MachineInst *inst)
+    : Vop1("v_log_f32_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VLogF32Vop1>()),
+      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        32, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VLogF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -2310,9 +3458,8 @@ void VLogF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -2320,34 +3467,34 @@ void VLogF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_log_f32_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -2356,7 +3503,8 @@ void VLogF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -2366,7 +3514,8 @@ void VLogF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       float fv = std::bit_cast<float>(dv);
       fv = std::clamp(fv, 0.0f, 1.0f);
@@ -2375,12 +3524,47 @@ void VLogF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VRcpF32Vop1::VRcpF32Vop1(const MachineInst *inst) : Vop1("v_rcp_f32_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VRcpF32Vop1>()), vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(32, OperandType::OPR_SIMM32, static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VRcpF32Vop1::VRcpF32Vop1(const MachineInst *inst)
+    : Vop1("v_rcp_f32_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VRcpF32Vop1>()),
+      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        32, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VRcpF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -2388,9 +3572,8 @@ void VRcpF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -2398,34 +3581,34 @@ void VRcpF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_rcp_f32_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -2434,7 +3617,8 @@ void VRcpF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -2444,7 +3628,8 @@ void VRcpF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       float fv = std::bit_cast<float>(dv);
       fv = std::clamp(fv, 0.0f, 1.0f);
@@ -2453,12 +3638,47 @@ void VRcpF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VRcpIflagF32Vop1::VRcpIflagF32Vop1(const MachineInst *inst) : Vop1("v_rcp_iflag_f32_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VRcpIflagF32Vop1>()), vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(32, OperandType::OPR_SIMM32, static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VRcpIflagF32Vop1::VRcpIflagF32Vop1(const MachineInst *inst)
+    : Vop1("v_rcp_iflag_f32_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VRcpIflagF32Vop1>()),
+      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        32, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VRcpIflagF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -2466,9 +3686,8 @@ void VRcpIflagF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -2476,34 +3695,34 @@ void VRcpIflagF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_rcp_iflag_f32_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -2512,7 +3731,8 @@ void VRcpIflagF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -2522,7 +3742,8 @@ void VRcpIflagF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       float fv = std::bit_cast<float>(dv);
       fv = std::clamp(fv, 0.0f, 1.0f);
@@ -2531,12 +3752,47 @@ void VRcpIflagF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VRsqF32Vop1::VRsqF32Vop1(const MachineInst *inst) : Vop1("v_rsq_f32_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VRsqF32Vop1>()), vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(32, OperandType::OPR_SIMM32, static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VRsqF32Vop1::VRsqF32Vop1(const MachineInst *inst)
+    : Vop1("v_rsq_f32_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VRsqF32Vop1>()),
+      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        32, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VRsqF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -2544,9 +3800,8 @@ void VRsqF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -2554,34 +3809,34 @@ void VRsqF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_rsq_f32_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -2590,7 +3845,8 @@ void VRsqF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -2600,7 +3856,8 @@ void VRsqF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       float fv = std::bit_cast<float>(dv);
       fv = std::clamp(fv, 0.0f, 1.0f);
@@ -2609,12 +3866,49 @@ void VRsqF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VRcpF64Vop1::VRcpF64Vop1(const MachineInst *inst) : Vop1("v_rcp_f64_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VRcpF64Vop1>()), vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(64, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(64, OperandType::OPR_SIMM32, (static_cast<uint64_t>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32) << 32), true);if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(64, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(64, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VRcpF64Vop1::VRcpF64Vop1(const MachineInst *inst)
+    : Vop1("v_rcp_f64_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VRcpF64Vop1>()),
+      vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(64, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        64, OperandType::OPR_SIMM32,
+        (static_cast<uint64_t>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32)
+         << 32),
+        true);
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(64, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(64, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VRcpF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint64_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -2622,9 +3916,8 @@ void VRcpF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr64(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -2632,34 +3925,34 @@ void VRcpF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_rcp_f64_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr64(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr64(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -2668,7 +3961,8 @@ void VRcpF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -2678,7 +3972,8 @@ void VRcpF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       float fv = std::bit_cast<float>(dv);
       fv = std::clamp(fv, 0.0f, 1.0f);
@@ -2687,12 +3982,49 @@ void VRcpF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VRsqF64Vop1::VRsqF64Vop1(const MachineInst *inst) : Vop1("v_rsq_f64_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VRsqF64Vop1>()), vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(64, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(64, OperandType::OPR_SIMM32, (static_cast<uint64_t>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32) << 32), true);if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(64, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(64, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VRsqF64Vop1::VRsqF64Vop1(const MachineInst *inst)
+    : Vop1("v_rsq_f64_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VRsqF64Vop1>()),
+      vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(64, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        64, OperandType::OPR_SIMM32,
+        (static_cast<uint64_t>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32)
+         << 32),
+        true);
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(64, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(64, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VRsqF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint64_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -2700,9 +4032,8 @@ void VRsqF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr64(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -2710,34 +4041,34 @@ void VRsqF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_rsq_f64_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr64(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr64(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -2746,7 +4077,8 @@ void VRsqF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -2756,7 +4088,8 @@ void VRsqF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       float fv = std::bit_cast<float>(dv);
       fv = std::clamp(fv, 0.0f, 1.0f);
@@ -2765,12 +4098,47 @@ void VRsqF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VSqrtF32Vop1::VSqrtF32Vop1(const MachineInst *inst) : Vop1("v_sqrt_f32_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VSqrtF32Vop1>()), vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(32, OperandType::OPR_SIMM32, static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VSqrtF32Vop1::VSqrtF32Vop1(const MachineInst *inst)
+    : Vop1("v_sqrt_f32_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VSqrtF32Vop1>()),
+      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        32, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VSqrtF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -2778,9 +4146,8 @@ void VSqrtF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -2788,34 +4155,34 @@ void VSqrtF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_sqrt_f32_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -2824,7 +4191,8 @@ void VSqrtF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -2834,7 +4202,8 @@ void VSqrtF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       float fv = std::bit_cast<float>(dv);
       fv = std::clamp(fv, 0.0f, 1.0f);
@@ -2843,12 +4212,49 @@ void VSqrtF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VSqrtF64Vop1::VSqrtF64Vop1(const MachineInst *inst) : Vop1("v_sqrt_f64_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VSqrtF64Vop1>()), vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(64, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(64, OperandType::OPR_SIMM32, (static_cast<uint64_t>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32) << 32), true);if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(64, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(64, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VSqrtF64Vop1::VSqrtF64Vop1(const MachineInst *inst)
+    : Vop1("v_sqrt_f64_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VSqrtF64Vop1>()),
+      vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(64, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        64, OperandType::OPR_SIMM32,
+        (static_cast<uint64_t>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32)
+         << 32),
+        true);
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(64, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(64, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VSqrtF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint64_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -2856,9 +4262,8 @@ void VSqrtF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr64(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -2866,34 +4271,34 @@ void VSqrtF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_sqrt_f64_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr64(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr64(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -2902,7 +4307,8 @@ void VSqrtF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -2912,7 +4318,8 @@ void VSqrtF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       float fv = std::bit_cast<float>(dv);
       fv = std::clamp(fv, 0.0f, 1.0f);
@@ -2921,12 +4328,47 @@ void VSqrtF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VSinF32Vop1::VSinF32Vop1(const MachineInst *inst) : Vop1("v_sin_f32_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VSinF32Vop1>()), vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(32, OperandType::OPR_SIMM32, static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VSinF32Vop1::VSinF32Vop1(const MachineInst *inst)
+    : Vop1("v_sin_f32_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VSinF32Vop1>()),
+      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        32, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VSinF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -2934,9 +4376,8 @@ void VSinF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -2944,34 +4385,34 @@ void VSinF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_sin_f32_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -2980,7 +4421,8 @@ void VSinF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -2990,7 +4432,8 @@ void VSinF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       float fv = std::bit_cast<float>(dv);
       fv = std::clamp(fv, 0.0f, 1.0f);
@@ -2999,12 +4442,47 @@ void VSinF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VCosF32Vop1::VCosF32Vop1(const MachineInst *inst) : Vop1("v_cos_f32_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VCosF32Vop1>()), vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(32, OperandType::OPR_SIMM32, static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VCosF32Vop1::VCosF32Vop1(const MachineInst *inst)
+    : Vop1("v_cos_f32_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VCosF32Vop1>()),
+      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        32, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VCosF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -3012,9 +4490,8 @@ void VCosF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -3022,34 +4499,34 @@ void VCosF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_cos_f32_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -3058,7 +4535,8 @@ void VCosF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -3068,7 +4546,8 @@ void VCosF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       float fv = std::bit_cast<float>(dv);
       fv = std::clamp(fv, 0.0f, 1.0f);
@@ -3077,12 +4556,47 @@ void VCosF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VNotB32Vop1::VNotB32Vop1(const MachineInst *inst) : Vop1("v_not_b32_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VNotB32Vop1>()), vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(32, OperandType::OPR_SIMM32, static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VNotB32Vop1::VNotB32Vop1(const MachineInst *inst)
+    : Vop1("v_not_b32_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VNotB32Vop1>()),
+      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        32, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VNotB32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -3090,9 +4604,8 @@ void VNotB32Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -3100,34 +4613,34 @@ void VNotB32Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_not_b32_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -3136,7 +4649,8 @@ void VNotB32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -3144,12 +4658,47 @@ void VNotB32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VBfrevB32Vop1::VBfrevB32Vop1(const MachineInst *inst) : Vop1("v_bfrev_b32_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VBfrevB32Vop1>()), vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(32, OperandType::OPR_SIMM32, static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VBfrevB32Vop1::VBfrevB32Vop1(const MachineInst *inst)
+    : Vop1("v_bfrev_b32_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VBfrevB32Vop1>()),
+      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        32, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VBfrevB32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -3157,9 +4706,8 @@ void VBfrevB32Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -3167,34 +4715,34 @@ void VBfrevB32Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_bfrev_b32_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -3203,7 +4751,8 @@ void VBfrevB32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -3211,12 +4760,47 @@ void VBfrevB32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VFfbhU32Vop1::VFfbhU32Vop1(const MachineInst *inst) : Vop1("v_ffbh_u32_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VFfbhU32Vop1>()), vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(32, OperandType::OPR_SIMM32, static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VFfbhU32Vop1::VFfbhU32Vop1(const MachineInst *inst)
+    : Vop1("v_ffbh_u32_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VFfbhU32Vop1>()),
+      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        32, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VFfbhU32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -3224,9 +4808,8 @@ void VFfbhU32Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -3234,34 +4817,34 @@ void VFfbhU32Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_ffbh_u32_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -3270,7 +4853,8 @@ void VFfbhU32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -3278,12 +4862,47 @@ void VFfbhU32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VFfblB32Vop1::VFfblB32Vop1(const MachineInst *inst) : Vop1("v_ffbl_b32_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VFfblB32Vop1>()), vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(32, OperandType::OPR_SIMM32, static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VFfblB32Vop1::VFfblB32Vop1(const MachineInst *inst)
+    : Vop1("v_ffbl_b32_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VFfblB32Vop1>()),
+      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        32, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VFfblB32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -3291,9 +4910,8 @@ void VFfblB32Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -3301,34 +4919,34 @@ void VFfblB32Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_ffbl_b32_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -3337,7 +4955,8 @@ void VFfblB32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -3345,12 +4964,47 @@ void VFfblB32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VFfbhI32Vop1::VFfbhI32Vop1(const MachineInst *inst) : Vop1("v_ffbh_i32_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VFfbhI32Vop1>()), vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(32, OperandType::OPR_SIMM32, static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VFfbhI32Vop1::VFfbhI32Vop1(const MachineInst *inst)
+    : Vop1("v_ffbh_i32_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VFfbhI32Vop1>()),
+      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        32, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VFfbhI32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -3358,9 +5012,8 @@ void VFfbhI32Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -3368,34 +5021,34 @@ void VFfbhI32Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_ffbh_i32_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -3404,7 +5057,8 @@ void VFfbhI32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -3412,12 +5066,49 @@ void VFfbhI32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VFrexpExpI32F64Vop1::VFrexpExpI32F64Vop1(const MachineInst *inst) : Vop1("v_frexp_exp_i32_f64_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VFrexpExpI32F64Vop1>()), vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(64, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(64, OperandType::OPR_SIMM32, (static_cast<uint64_t>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32) << 32), true);if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(64, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(64, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VFrexpExpI32F64Vop1::VFrexpExpI32F64Vop1(const MachineInst *inst)
+    : Vop1("v_frexp_exp_i32_f64_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VFrexpExpI32F64Vop1>()),
+      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(64, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        64, OperandType::OPR_SIMM32,
+        (static_cast<uint64_t>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32)
+         << 32),
+        true);
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(64, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(64, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VFrexpExpI32F64Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -3425,9 +5116,8 @@ void VFrexpExpI32F64Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -3435,34 +5125,34 @@ void VFrexpExpI32F64Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_frexp_exp_i32_f64_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -3471,7 +5161,8 @@ void VFrexpExpI32F64Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -3481,7 +5172,8 @@ void VFrexpExpI32F64Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       float fv = std::bit_cast<float>(dv);
       fv = std::clamp(fv, 0.0f, 1.0f);
@@ -3490,12 +5182,49 @@ void VFrexpExpI32F64Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VFrexpMantF64Vop1::VFrexpMantF64Vop1(const MachineInst *inst) : Vop1("v_frexp_mant_f64_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VFrexpMantF64Vop1>()), vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(64, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(64, OperandType::OPR_SIMM32, (static_cast<uint64_t>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32) << 32), true);if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(64, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(64, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VFrexpMantF64Vop1::VFrexpMantF64Vop1(const MachineInst *inst)
+    : Vop1("v_frexp_mant_f64_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VFrexpMantF64Vop1>()),
+      vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(64, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        64, OperandType::OPR_SIMM32,
+        (static_cast<uint64_t>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32)
+         << 32),
+        true);
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(64, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(64, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VFrexpMantF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint64_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -3503,9 +5232,8 @@ void VFrexpMantF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr64(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -3513,34 +5241,34 @@ void VFrexpMantF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_frexp_mant_f64_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr64(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr64(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -3549,7 +5277,8 @@ void VFrexpMantF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -3559,7 +5288,8 @@ void VFrexpMantF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       float fv = std::bit_cast<float>(dv);
       fv = std::clamp(fv, 0.0f, 1.0f);
@@ -3568,12 +5298,49 @@ void VFrexpMantF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VFractF64Vop1::VFractF64Vop1(const MachineInst *inst) : Vop1("v_fract_f64_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VFractF64Vop1>()), vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(64, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(64, OperandType::OPR_SIMM32, (static_cast<uint64_t>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32) << 32), true);if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(64, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(64, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VFractF64Vop1::VFractF64Vop1(const MachineInst *inst)
+    : Vop1("v_fract_f64_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VFractF64Vop1>()),
+      vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(64, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        64, OperandType::OPR_SIMM32,
+        (static_cast<uint64_t>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32)
+         << 32),
+        true);
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(64, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(64, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VFractF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint64_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -3581,9 +5348,8 @@ void VFractF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr64(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -3591,34 +5357,34 @@ void VFractF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_fract_f64_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr64(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr64(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -3627,7 +5393,8 @@ void VFractF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -3637,7 +5404,8 @@ void VFractF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       float fv = std::bit_cast<float>(dv);
       fv = std::clamp(fv, 0.0f, 1.0f);
@@ -3646,12 +5414,47 @@ void VFractF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VFrexpExpI32F32Vop1::VFrexpExpI32F32Vop1(const MachineInst *inst) : Vop1("v_frexp_exp_i32_f32_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VFrexpExpI32F32Vop1>()), vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(32, OperandType::OPR_SIMM32, static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VFrexpExpI32F32Vop1::VFrexpExpI32F32Vop1(const MachineInst *inst)
+    : Vop1("v_frexp_exp_i32_f32_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VFrexpExpI32F32Vop1>()),
+      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        32, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VFrexpExpI32F32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -3659,9 +5462,8 @@ void VFrexpExpI32F32Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -3669,34 +5471,34 @@ void VFrexpExpI32F32Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_frexp_exp_i32_f32_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -3705,7 +5507,8 @@ void VFrexpExpI32F32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -3715,7 +5518,8 @@ void VFrexpExpI32F32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       float fv = std::bit_cast<float>(dv);
       fv = std::clamp(fv, 0.0f, 1.0f);
@@ -3724,12 +5528,47 @@ void VFrexpExpI32F32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VFrexpMantF32Vop1::VFrexpMantF32Vop1(const MachineInst *inst) : Vop1("v_frexp_mant_f32_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VFrexpMantF32Vop1>()), vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(32, OperandType::OPR_SIMM32, static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VFrexpMantF32Vop1::VFrexpMantF32Vop1(const MachineInst *inst)
+    : Vop1("v_frexp_mant_f32_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VFrexpMantF32Vop1>()),
+      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        32, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VFrexpMantF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -3737,9 +5576,8 @@ void VFrexpMantF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -3747,34 +5585,34 @@ void VFrexpMantF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_frexp_mant_f32_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -3783,7 +5621,8 @@ void VFrexpMantF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -3793,7 +5632,8 @@ void VFrexpMantF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       float fv = std::bit_cast<float>(dv);
       fv = std::clamp(fv, 0.0f, 1.0f);
@@ -3802,12 +5642,16 @@ void VFrexpMantF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VClrexcpVop1::VClrexcpVop1(const MachineInst *inst) : Vop1("v_clrexcp_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VClrexcpVop1>()) {num_src_ = 0;num_dst_ = 0;}
+VClrexcpVop1::VClrexcpVop1(const MachineInst *inst)
+    : Vop1("v_clrexcp_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VClrexcpVop1>()) {
+  num_src_ = 0;
+  num_dst_ = 0;
+}
 
 void VClrexcpVop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -3815,9 +5659,8 @@ void VClrexcpVop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -3825,33 +5668,32 @@ void VClrexcpVop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
   amdgpu::execute_v_clrexcp_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -3859,7 +5701,8 @@ void VClrexcpVop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -3867,11 +5710,87 @@ void VClrexcpVop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VScreenPartition4seB32Vop1::VScreenPartition4seB32Vop1(const MachineInst *inst) : Vop1("v_screen_partition_4se_b32_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VScreenPartition4seB32Vop1>()), vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(32, OperandType::OPR_SIMM32, static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VScreenPartition4seB32Vop1::VScreenPartition4seB32Vop1(const MachineInst *inst)
+    : Vop1("v_screen_partition_4se_b32_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VScreenPartition4seB32Vop1>()),
+      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        32, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
-void VScreenPartition4seB32Vop1::execute_impl(amdgpu::Wavefront &wf) { (void)wf; throw util::UnimplementedInst(mnemonic()); }
+void VScreenPartition4seB32Vop1::execute_impl(amdgpu::Wavefront &wf) {
+  (void)wf;
+  throw util::UnimplementedInst(mnemonic());
+}
 
-VCvtF16U16Vop1::VCvtF16U16Vop1(const MachineInst *inst) : Vop1("v_cvt_f16_u16_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VCvtF16U16Vop1>()), vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(16, OperandType::OPR_SIMM32, static_cast<int>((reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(16, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VCvtF16U16Vop1::VCvtF16U16Vop1(const MachineInst *inst)
+    : Vop1("v_cvt_f16_u16_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VCvtF16U16Vop1>()),
+      vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 =
+        Operand(16, OperandType::OPR_SIMM32,
+                static_cast<int>((
+                    reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(16, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VCvtF16U16Vop1::implicit_uses(RegisterSet &uses) const {
   Vop1::implicit_uses(uses);
@@ -3881,8 +5800,7 @@ void VCvtF16U16Vop1::implicit_uses(RegisterSet &uses) const {
 
 void VCvtF16U16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -3890,9 +5808,8 @@ void VCvtF16U16Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -3900,34 +5817,34 @@ void VCvtF16U16Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_cvt_f16_u16_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -3936,7 +5853,8 @@ void VCvtF16U16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -3944,7 +5862,44 @@ void VCvtF16U16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VCvtF16I16Vop1::VCvtF16I16Vop1(const MachineInst *inst) : Vop1("v_cvt_f16_i16_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VCvtF16I16Vop1>()), vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(16, OperandType::OPR_SIMM32, static_cast<int>((reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(16, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VCvtF16I16Vop1::VCvtF16I16Vop1(const MachineInst *inst)
+    : Vop1("v_cvt_f16_i16_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VCvtF16I16Vop1>()),
+      vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 =
+        Operand(16, OperandType::OPR_SIMM32,
+                static_cast<int>((
+                    reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(16, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VCvtF16I16Vop1::implicit_uses(RegisterSet &uses) const {
   Vop1::implicit_uses(uses);
@@ -3954,8 +5909,7 @@ void VCvtF16I16Vop1::implicit_uses(RegisterSet &uses) const {
 
 void VCvtF16I16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -3963,9 +5917,8 @@ void VCvtF16I16Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -3973,34 +5926,34 @@ void VCvtF16I16Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_cvt_f16_i16_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -4009,7 +5962,8 @@ void VCvtF16I16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -4017,7 +5971,44 @@ void VCvtF16I16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VCvtU16F16Vop1::VCvtU16F16Vop1(const MachineInst *inst) : Vop1("v_cvt_u16_f16_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VCvtU16F16Vop1>()), vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(16, OperandType::OPR_SIMM32, static_cast<int>((reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(16, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VCvtU16F16Vop1::VCvtU16F16Vop1(const MachineInst *inst)
+    : Vop1("v_cvt_u16_f16_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VCvtU16F16Vop1>()),
+      vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 =
+        Operand(16, OperandType::OPR_SIMM32,
+                static_cast<int>((
+                    reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(16, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VCvtU16F16Vop1::implicit_uses(RegisterSet &uses) const {
   Vop1::implicit_uses(uses);
@@ -4027,8 +6018,7 @@ void VCvtU16F16Vop1::implicit_uses(RegisterSet &uses) const {
 
 void VCvtU16F16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -4036,9 +6026,8 @@ void VCvtU16F16Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -4046,34 +6035,34 @@ void VCvtU16F16Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_cvt_u16_f16_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -4082,7 +6071,8 @@ void VCvtU16F16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -4090,7 +6080,44 @@ void VCvtU16F16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VCvtI16F16Vop1::VCvtI16F16Vop1(const MachineInst *inst) : Vop1("v_cvt_i16_f16_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VCvtI16F16Vop1>()), vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(16, OperandType::OPR_SIMM32, static_cast<int>((reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(16, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VCvtI16F16Vop1::VCvtI16F16Vop1(const MachineInst *inst)
+    : Vop1("v_cvt_i16_f16_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VCvtI16F16Vop1>()),
+      vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 =
+        Operand(16, OperandType::OPR_SIMM32,
+                static_cast<int>((
+                    reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(16, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VCvtI16F16Vop1::implicit_uses(RegisterSet &uses) const {
   Vop1::implicit_uses(uses);
@@ -4100,8 +6127,7 @@ void VCvtI16F16Vop1::implicit_uses(RegisterSet &uses) const {
 
 void VCvtI16F16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -4109,9 +6135,8 @@ void VCvtI16F16Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -4119,34 +6144,34 @@ void VCvtI16F16Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_cvt_i16_f16_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -4155,7 +6180,8 @@ void VCvtI16F16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -4163,7 +6189,44 @@ void VCvtI16F16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VRcpF16Vop1::VRcpF16Vop1(const MachineInst *inst) : Vop1("v_rcp_f16_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VRcpF16Vop1>()), vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(16, OperandType::OPR_SIMM32, static_cast<int>((reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(16, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VRcpF16Vop1::VRcpF16Vop1(const MachineInst *inst)
+    : Vop1("v_rcp_f16_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VRcpF16Vop1>()),
+      vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 =
+        Operand(16, OperandType::OPR_SIMM32,
+                static_cast<int>((
+                    reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(16, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VRcpF16Vop1::implicit_uses(RegisterSet &uses) const {
   Vop1::implicit_uses(uses);
@@ -4173,8 +6236,7 @@ void VRcpF16Vop1::implicit_uses(RegisterSet &uses) const {
 
 void VRcpF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -4182,9 +6244,8 @@ void VRcpF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -4192,34 +6253,34 @@ void VRcpF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_rcp_f16_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -4228,7 +6289,8 @@ void VRcpF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -4238,7 +6300,8 @@ void VRcpF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       float fv = std::bit_cast<float>(dv);
       fv = std::clamp(fv, 0.0f, 1.0f);
@@ -4247,7 +6310,44 @@ void VRcpF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VSqrtF16Vop1::VSqrtF16Vop1(const MachineInst *inst) : Vop1("v_sqrt_f16_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VSqrtF16Vop1>()), vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(16, OperandType::OPR_SIMM32, static_cast<int>((reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(16, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VSqrtF16Vop1::VSqrtF16Vop1(const MachineInst *inst)
+    : Vop1("v_sqrt_f16_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VSqrtF16Vop1>()),
+      vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 =
+        Operand(16, OperandType::OPR_SIMM32,
+                static_cast<int>((
+                    reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(16, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VSqrtF16Vop1::implicit_uses(RegisterSet &uses) const {
   Vop1::implicit_uses(uses);
@@ -4257,8 +6357,7 @@ void VSqrtF16Vop1::implicit_uses(RegisterSet &uses) const {
 
 void VSqrtF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -4266,9 +6365,8 @@ void VSqrtF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -4276,34 +6374,34 @@ void VSqrtF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_sqrt_f16_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -4312,7 +6410,8 @@ void VSqrtF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -4322,7 +6421,8 @@ void VSqrtF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       float fv = std::bit_cast<float>(dv);
       fv = std::clamp(fv, 0.0f, 1.0f);
@@ -4331,7 +6431,44 @@ void VSqrtF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VRsqF16Vop1::VRsqF16Vop1(const MachineInst *inst) : Vop1("v_rsq_f16_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VRsqF16Vop1>()), vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(16, OperandType::OPR_SIMM32, static_cast<int>((reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(16, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VRsqF16Vop1::VRsqF16Vop1(const MachineInst *inst)
+    : Vop1("v_rsq_f16_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VRsqF16Vop1>()),
+      vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 =
+        Operand(16, OperandType::OPR_SIMM32,
+                static_cast<int>((
+                    reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(16, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VRsqF16Vop1::implicit_uses(RegisterSet &uses) const {
   Vop1::implicit_uses(uses);
@@ -4341,8 +6478,7 @@ void VRsqF16Vop1::implicit_uses(RegisterSet &uses) const {
 
 void VRsqF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -4350,9 +6486,8 @@ void VRsqF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -4360,34 +6495,34 @@ void VRsqF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_rsq_f16_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -4396,7 +6531,8 @@ void VRsqF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -4406,7 +6542,8 @@ void VRsqF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       float fv = std::bit_cast<float>(dv);
       fv = std::clamp(fv, 0.0f, 1.0f);
@@ -4415,7 +6552,44 @@ void VRsqF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VLogF16Vop1::VLogF16Vop1(const MachineInst *inst) : Vop1("v_log_f16_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VLogF16Vop1>()), vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(16, OperandType::OPR_SIMM32, static_cast<int>((reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(16, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VLogF16Vop1::VLogF16Vop1(const MachineInst *inst)
+    : Vop1("v_log_f16_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VLogF16Vop1>()),
+      vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 =
+        Operand(16, OperandType::OPR_SIMM32,
+                static_cast<int>((
+                    reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(16, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VLogF16Vop1::implicit_uses(RegisterSet &uses) const {
   Vop1::implicit_uses(uses);
@@ -4425,8 +6599,7 @@ void VLogF16Vop1::implicit_uses(RegisterSet &uses) const {
 
 void VLogF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -4434,9 +6607,8 @@ void VLogF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -4444,34 +6616,34 @@ void VLogF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_log_f16_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -4480,7 +6652,8 @@ void VLogF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -4490,7 +6663,8 @@ void VLogF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       float fv = std::bit_cast<float>(dv);
       fv = std::clamp(fv, 0.0f, 1.0f);
@@ -4499,7 +6673,44 @@ void VLogF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VExpF16Vop1::VExpF16Vop1(const MachineInst *inst) : Vop1("v_exp_f16_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VExpF16Vop1>()), vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(16, OperandType::OPR_SIMM32, static_cast<int>((reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(16, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VExpF16Vop1::VExpF16Vop1(const MachineInst *inst)
+    : Vop1("v_exp_f16_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VExpF16Vop1>()),
+      vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 =
+        Operand(16, OperandType::OPR_SIMM32,
+                static_cast<int>((
+                    reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(16, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VExpF16Vop1::implicit_uses(RegisterSet &uses) const {
   Vop1::implicit_uses(uses);
@@ -4509,8 +6720,7 @@ void VExpF16Vop1::implicit_uses(RegisterSet &uses) const {
 
 void VExpF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -4518,9 +6728,8 @@ void VExpF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -4528,34 +6737,34 @@ void VExpF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_exp_f16_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -4564,7 +6773,8 @@ void VExpF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -4574,7 +6784,8 @@ void VExpF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       float fv = std::bit_cast<float>(dv);
       fv = std::clamp(fv, 0.0f, 1.0f);
@@ -4583,7 +6794,44 @@ void VExpF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VFrexpMantF16Vop1::VFrexpMantF16Vop1(const MachineInst *inst) : Vop1("v_frexp_mant_f16_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VFrexpMantF16Vop1>()), vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(16, OperandType::OPR_SIMM32, static_cast<int>((reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(16, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VFrexpMantF16Vop1::VFrexpMantF16Vop1(const MachineInst *inst)
+    : Vop1("v_frexp_mant_f16_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VFrexpMantF16Vop1>()),
+      vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 =
+        Operand(16, OperandType::OPR_SIMM32,
+                static_cast<int>((
+                    reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(16, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VFrexpMantF16Vop1::implicit_uses(RegisterSet &uses) const {
   Vop1::implicit_uses(uses);
@@ -4593,8 +6841,7 @@ void VFrexpMantF16Vop1::implicit_uses(RegisterSet &uses) const {
 
 void VFrexpMantF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -4602,9 +6849,8 @@ void VFrexpMantF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -4612,34 +6858,34 @@ void VFrexpMantF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_frexp_mant_f16_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -4648,7 +6894,8 @@ void VFrexpMantF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -4658,7 +6905,8 @@ void VFrexpMantF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       float fv = std::bit_cast<float>(dv);
       fv = std::clamp(fv, 0.0f, 1.0f);
@@ -4667,7 +6915,44 @@ void VFrexpMantF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VFrexpExpI16F16Vop1::VFrexpExpI16F16Vop1(const MachineInst *inst) : Vop1("v_frexp_exp_i16_f16_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VFrexpExpI16F16Vop1>()), vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(16, OperandType::OPR_SIMM32, static_cast<int>((reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(16, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VFrexpExpI16F16Vop1::VFrexpExpI16F16Vop1(const MachineInst *inst)
+    : Vop1("v_frexp_exp_i16_f16_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VFrexpExpI16F16Vop1>()),
+      vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 =
+        Operand(16, OperandType::OPR_SIMM32,
+                static_cast<int>((
+                    reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(16, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VFrexpExpI16F16Vop1::implicit_uses(RegisterSet &uses) const {
   Vop1::implicit_uses(uses);
@@ -4677,8 +6962,7 @@ void VFrexpExpI16F16Vop1::implicit_uses(RegisterSet &uses) const {
 
 void VFrexpExpI16F16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -4686,9 +6970,8 @@ void VFrexpExpI16F16Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -4696,34 +6979,34 @@ void VFrexpExpI16F16Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_frexp_exp_i16_f16_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -4732,7 +7015,8 @@ void VFrexpExpI16F16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -4742,7 +7026,8 @@ void VFrexpExpI16F16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       float fv = std::bit_cast<float>(dv);
       fv = std::clamp(fv, 0.0f, 1.0f);
@@ -4751,7 +7036,44 @@ void VFrexpExpI16F16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VFloorF16Vop1::VFloorF16Vop1(const MachineInst *inst) : Vop1("v_floor_f16_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VFloorF16Vop1>()), vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(16, OperandType::OPR_SIMM32, static_cast<int>((reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(16, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VFloorF16Vop1::VFloorF16Vop1(const MachineInst *inst)
+    : Vop1("v_floor_f16_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VFloorF16Vop1>()),
+      vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 =
+        Operand(16, OperandType::OPR_SIMM32,
+                static_cast<int>((
+                    reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(16, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VFloorF16Vop1::implicit_uses(RegisterSet &uses) const {
   Vop1::implicit_uses(uses);
@@ -4761,8 +7083,7 @@ void VFloorF16Vop1::implicit_uses(RegisterSet &uses) const {
 
 void VFloorF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -4770,9 +7091,8 @@ void VFloorF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -4780,34 +7100,34 @@ void VFloorF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_floor_f16_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -4816,7 +7136,8 @@ void VFloorF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -4826,7 +7147,8 @@ void VFloorF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       float fv = std::bit_cast<float>(dv);
       fv = std::clamp(fv, 0.0f, 1.0f);
@@ -4835,7 +7157,44 @@ void VFloorF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VCeilF16Vop1::VCeilF16Vop1(const MachineInst *inst) : Vop1("v_ceil_f16_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VCeilF16Vop1>()), vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(16, OperandType::OPR_SIMM32, static_cast<int>((reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(16, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VCeilF16Vop1::VCeilF16Vop1(const MachineInst *inst)
+    : Vop1("v_ceil_f16_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VCeilF16Vop1>()),
+      vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 =
+        Operand(16, OperandType::OPR_SIMM32,
+                static_cast<int>((
+                    reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(16, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VCeilF16Vop1::implicit_uses(RegisterSet &uses) const {
   Vop1::implicit_uses(uses);
@@ -4845,8 +7204,7 @@ void VCeilF16Vop1::implicit_uses(RegisterSet &uses) const {
 
 void VCeilF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -4854,9 +7212,8 @@ void VCeilF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -4864,34 +7221,34 @@ void VCeilF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_ceil_f16_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -4900,7 +7257,8 @@ void VCeilF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -4910,7 +7268,8 @@ void VCeilF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       float fv = std::bit_cast<float>(dv);
       fv = std::clamp(fv, 0.0f, 1.0f);
@@ -4919,7 +7278,44 @@ void VCeilF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VTruncF16Vop1::VTruncF16Vop1(const MachineInst *inst) : Vop1("v_trunc_f16_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VTruncF16Vop1>()), vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(16, OperandType::OPR_SIMM32, static_cast<int>((reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(16, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VTruncF16Vop1::VTruncF16Vop1(const MachineInst *inst)
+    : Vop1("v_trunc_f16_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VTruncF16Vop1>()),
+      vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 =
+        Operand(16, OperandType::OPR_SIMM32,
+                static_cast<int>((
+                    reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(16, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VTruncF16Vop1::implicit_uses(RegisterSet &uses) const {
   Vop1::implicit_uses(uses);
@@ -4929,8 +7325,7 @@ void VTruncF16Vop1::implicit_uses(RegisterSet &uses) const {
 
 void VTruncF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -4938,9 +7333,8 @@ void VTruncF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -4948,34 +7342,34 @@ void VTruncF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_trunc_f16_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -4984,7 +7378,8 @@ void VTruncF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -4994,7 +7389,8 @@ void VTruncF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       float fv = std::bit_cast<float>(dv);
       fv = std::clamp(fv, 0.0f, 1.0f);
@@ -5003,7 +7399,44 @@ void VTruncF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VRndneF16Vop1::VRndneF16Vop1(const MachineInst *inst) : Vop1("v_rndne_f16_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VRndneF16Vop1>()), vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(16, OperandType::OPR_SIMM32, static_cast<int>((reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(16, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VRndneF16Vop1::VRndneF16Vop1(const MachineInst *inst)
+    : Vop1("v_rndne_f16_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VRndneF16Vop1>()),
+      vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 =
+        Operand(16, OperandType::OPR_SIMM32,
+                static_cast<int>((
+                    reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(16, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VRndneF16Vop1::implicit_uses(RegisterSet &uses) const {
   Vop1::implicit_uses(uses);
@@ -5013,8 +7446,7 @@ void VRndneF16Vop1::implicit_uses(RegisterSet &uses) const {
 
 void VRndneF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -5022,9 +7454,8 @@ void VRndneF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -5032,34 +7463,34 @@ void VRndneF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_rndne_f16_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -5068,7 +7499,8 @@ void VRndneF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -5078,7 +7510,8 @@ void VRndneF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       float fv = std::bit_cast<float>(dv);
       fv = std::clamp(fv, 0.0f, 1.0f);
@@ -5087,7 +7520,44 @@ void VRndneF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VFractF16Vop1::VFractF16Vop1(const MachineInst *inst) : Vop1("v_fract_f16_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VFractF16Vop1>()), vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(16, OperandType::OPR_SIMM32, static_cast<int>((reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(16, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VFractF16Vop1::VFractF16Vop1(const MachineInst *inst)
+    : Vop1("v_fract_f16_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VFractF16Vop1>()),
+      vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 =
+        Operand(16, OperandType::OPR_SIMM32,
+                static_cast<int>((
+                    reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(16, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VFractF16Vop1::implicit_uses(RegisterSet &uses) const {
   Vop1::implicit_uses(uses);
@@ -5097,8 +7567,7 @@ void VFractF16Vop1::implicit_uses(RegisterSet &uses) const {
 
 void VFractF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -5106,9 +7575,8 @@ void VFractF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -5116,34 +7584,34 @@ void VFractF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_fract_f16_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -5152,7 +7620,8 @@ void VFractF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -5162,7 +7631,8 @@ void VFractF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       float fv = std::bit_cast<float>(dv);
       fv = std::clamp(fv, 0.0f, 1.0f);
@@ -5171,7 +7641,44 @@ void VFractF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VSinF16Vop1::VSinF16Vop1(const MachineInst *inst) : Vop1("v_sin_f16_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VSinF16Vop1>()), vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(16, OperandType::OPR_SIMM32, static_cast<int>((reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(16, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VSinF16Vop1::VSinF16Vop1(const MachineInst *inst)
+    : Vop1("v_sin_f16_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VSinF16Vop1>()),
+      vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 =
+        Operand(16, OperandType::OPR_SIMM32,
+                static_cast<int>((
+                    reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(16, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VSinF16Vop1::implicit_uses(RegisterSet &uses) const {
   Vop1::implicit_uses(uses);
@@ -5181,8 +7688,7 @@ void VSinF16Vop1::implicit_uses(RegisterSet &uses) const {
 
 void VSinF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -5190,9 +7696,8 @@ void VSinF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -5200,34 +7705,34 @@ void VSinF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_sin_f16_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -5236,7 +7741,8 @@ void VSinF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -5246,7 +7752,8 @@ void VSinF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       float fv = std::bit_cast<float>(dv);
       fv = std::clamp(fv, 0.0f, 1.0f);
@@ -5255,7 +7762,44 @@ void VSinF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VCosF16Vop1::VCosF16Vop1(const MachineInst *inst) : Vop1("v_cos_f16_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VCosF16Vop1>()), vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(16, OperandType::OPR_SIMM32, static_cast<int>((reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(16, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VCosF16Vop1::VCosF16Vop1(const MachineInst *inst)
+    : Vop1("v_cos_f16_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VCosF16Vop1>()),
+      vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 =
+        Operand(16, OperandType::OPR_SIMM32,
+                static_cast<int>((
+                    reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(16, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VCosF16Vop1::implicit_uses(RegisterSet &uses) const {
   Vop1::implicit_uses(uses);
@@ -5265,8 +7809,7 @@ void VCosF16Vop1::implicit_uses(RegisterSet &uses) const {
 
 void VCosF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -5274,9 +7817,8 @@ void VCosF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -5284,34 +7826,34 @@ void VCosF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_cos_f16_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -5320,7 +7862,8 @@ void VCosF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -5330,7 +7873,8 @@ void VCosF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       float fv = std::bit_cast<float>(dv);
       fv = std::clamp(fv, 0.0f, 1.0f);
@@ -5339,7 +7883,44 @@ void VCosF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VCvtNormI16F16Vop1::VCvtNormI16F16Vop1(const MachineInst *inst) : Vop1("v_cvt_norm_i16_f16_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VCvtNormI16F16Vop1>()), vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(16, OperandType::OPR_SIMM32, static_cast<int>((reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(16, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VCvtNormI16F16Vop1::VCvtNormI16F16Vop1(const MachineInst *inst)
+    : Vop1("v_cvt_norm_i16_f16_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VCvtNormI16F16Vop1>()),
+      vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 =
+        Operand(16, OperandType::OPR_SIMM32,
+                static_cast<int>((
+                    reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(16, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VCvtNormI16F16Vop1::implicit_uses(RegisterSet &uses) const {
   Vop1::implicit_uses(uses);
@@ -5349,8 +7930,7 @@ void VCvtNormI16F16Vop1::implicit_uses(RegisterSet &uses) const {
 
 void VCvtNormI16F16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -5358,9 +7938,8 @@ void VCvtNormI16F16Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -5368,34 +7947,34 @@ void VCvtNormI16F16Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_cvt_norm_i16_f16_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -5404,7 +7983,8 @@ void VCvtNormI16F16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -5414,7 +7994,8 @@ void VCvtNormI16F16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       float fv = std::bit_cast<float>(dv);
       fv = std::clamp(fv, 0.0f, 1.0f);
@@ -5423,7 +8004,44 @@ void VCvtNormI16F16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VCvtNormU16F16Vop1::VCvtNormU16F16Vop1(const MachineInst *inst) : Vop1("v_cvt_norm_u16_f16_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VCvtNormU16F16Vop1>()), vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(16, OperandType::OPR_SIMM32, static_cast<int>((reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(16, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VCvtNormU16F16Vop1::VCvtNormU16F16Vop1(const MachineInst *inst)
+    : Vop1("v_cvt_norm_u16_f16_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VCvtNormU16F16Vop1>()),
+      vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(16, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 =
+        Operand(16, OperandType::OPR_SIMM32,
+                static_cast<int>((
+                    reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(16, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VCvtNormU16F16Vop1::implicit_uses(RegisterSet &uses) const {
   Vop1::implicit_uses(uses);
@@ -5433,8 +8051,7 @@ void VCvtNormU16F16Vop1::implicit_uses(RegisterSet &uses) const {
 
 void VCvtNormU16F16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
@@ -5442,9 +8059,8 @@ void VCvtNormU16F16Vop1::execute_impl(amdgpu::Wavefront &wf) {
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
   if (inst_.src0 == amdgpu::SRC_DPP)
-    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_,
-        dpp_row_mask_, dpp_bank_mask_, dpp_bound_ctrl_, dpp_fi_,
-        dpp_src0_, wf);
+    amdgpu::dpp::apply_dpp(src_operands_[0], dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
+                           dpp_bound_ctrl_, dpp_fi_, dpp_src0_, wf);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
     uint32_t ws = wf.wf_size();
@@ -5452,34 +8068,34 @@ void VCvtNormU16F16Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
   }
-  if (dpp_src0_) src0.set_delegate(dpp_src0_.get());
+  if (dpp_src0_)
+    src0.set_delegate(dpp_src0_.get());
   amdgpu::execute_v_cvt_norm_u16_f16_vop1(*this, wf);
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -5488,7 +8104,8 @@ void VCvtNormU16F16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);
@@ -5498,7 +8115,8 @@ void VCvtNormU16F16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       float fv = std::bit_cast<float>(dv);
       fv = std::clamp(fv, 0.0f, 1.0f);
@@ -5507,7 +8125,43 @@ void VCvtNormU16F16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
 }
 
-VSatPkU8I16Vop1::VSatPkU8I16Vop1(const MachineInst *inst) : Vop1("v_sat_pk_u8_i16_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VSatPkU8I16Vop1>()), vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding*>(inst)->src0) {dst_operands_[0] = &vdst;src_operands_[0] = &src0;num_src_ = 1;num_dst_ = 1;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(32, OperandType::OPR_SIMM32, static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VSatPkU8I16Vop1::VSatPkU8I16Vop1(const MachineInst *inst)
+    : Vop1("v_sat_pk_u8_i16_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VSatPkU8I16Vop1>()),
+      vdst(16, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(32, OperandType::OPR_SRC, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  dst_operands_[0] = &vdst;
+  src_operands_[0] = &src0;
+  num_src_ = 1;
+  num_dst_ = 1;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        32, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VSatPkU8I16Vop1::implicit_uses(RegisterSet &uses) const {
   Vop1::implicit_uses(uses);
@@ -5515,22 +8169,61 @@ void VSatPkU8I16Vop1::implicit_uses(RegisterSet &uses) const {
     uses.expand(*r);
 }
 
-void VSatPkU8I16Vop1::execute_impl(amdgpu::Wavefront &wf) { (void)wf; throw util::UnimplementedInst(mnemonic()); }
+void VSatPkU8I16Vop1::execute_impl(amdgpu::Wavefront &wf) {
+  (void)wf;
+  throw util::UnimplementedInst(mnemonic());
+}
 
-VSwapB32Vop1::VSwapB32Vop1(const MachineInst *inst) : Vop1("v_swap_b32_e32", reinterpret_cast<const OpEncoding*>(inst), make_exec_fn<VSwapB32Vop1>()), vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding*>(inst)->vdst), src0(32, OperandType::OPR_SRC_VGPR, reinterpret_cast<const OpEncoding*>(inst)->src0) {src_operands_[0] = &vdst;dst_operands_[0] = &vdst;src_operands_[1] = &src0;dst_operands_[1] = &src0;num_src_ = 2;num_dst_ = 2;if (reinterpret_cast<const OpEncoding*>(inst)->src0 == 255) src0 = Operand(32, OperandType::OPR_SIMM32, static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_DPP) { auto *dp = reinterpret_cast<const Vop1VopDppMachineInst*>(inst); src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0); dpp_ctrl_ = dp->dpp_ctrl; dpp_row_mask_ = dp->row_mask; dpp_bank_mask_ = dp->bank_mask; dpp_bound_ctrl_ = dp->bound_ctrl;}if (reinterpret_cast<const OpEncoding*>(inst)->src0 == amdgpu::SRC_SDWA) { auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst*>(inst); src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0); sdwa_src0_sel_ = sw->src0_sel; sdwa_src0_sext_ = sw->src0_sext; sdwa_src0_neg_ = sw->src0_neg; sdwa_src0_abs_ = sw->src0_abs; sdwa_src1_sel_ = sw->src1_sel; sdwa_src1_sext_ = sw->src1_sext; sdwa_src1_neg_ = sw->src1_neg; sdwa_src1_abs_ = sw->src1_abs; sdwa_dst_sel_ = sw->dst_sel; sdwa_dst_unused_ = sw->dst_unused; sdwa_clamp_ = sw->clamp;}}
+VSwapB32Vop1::VSwapB32Vop1(const MachineInst *inst)
+    : Vop1("v_swap_b32_e32", reinterpret_cast<const OpEncoding *>(inst),
+           make_exec_fn<VSwapB32Vop1>()),
+      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
+      src0(32, OperandType::OPR_SRC_VGPR, reinterpret_cast<const OpEncoding *>(inst)->src0) {
+  src_operands_[0] = &vdst;
+  dst_operands_[0] = &vdst;
+  src_operands_[1] = &src0;
+  dst_operands_[1] = &src0;
+  num_src_ = 2;
+  num_dst_ = 2;
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == 255)
+    src0 = Operand(
+        32, OperandType::OPR_SIMM32,
+        static_cast<int>(reinterpret_cast<const Vop1InstLiteralMachineInst *>(inst)->simm32));
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDppMachineInst *>(inst);
+    src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+  }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
+    auto *sw = reinterpret_cast<const Vop1VopSdwaMachineInst *>(inst);
+    src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
+    sdwa_src0_sel_ = sw->src0_sel;
+    sdwa_src0_sext_ = sw->src0_sext;
+    sdwa_src0_neg_ = sw->src0_neg;
+    sdwa_src0_abs_ = sw->src0_abs;
+    sdwa_src1_sel_ = sw->src1_sel;
+    sdwa_src1_sext_ = sw->src1_sext;
+    sdwa_src1_neg_ = sw->src1_neg;
+    sdwa_src1_abs_ = sw->src1_abs;
+    sdwa_dst_sel_ = sw->dst_sel;
+    sdwa_dst_unused_ = sw->dst_unused;
+    sdwa_clamp_ = sw->clamp;
+  }
+}
 
 void VSwapB32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t sdwa_old_dst_[64] = {};
-  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD ||
-      inst_.src0 == amdgpu::SRC_DPP) {
+  if (sdwa_dst_sel_ != amdgpu::sdwa::DWORD || inst_.src0 == amdgpu::SRC_DPP) {
     uint32_t vb = wf.vgpr_alloc().base;
     uint64_t ex = wf.exec();
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln)
       if (ex & (1ULL << ln))
         sdwa_old_dst_[ln] = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
   }
-  if (inst_.src0 == amdgpu::SRC_DPP ||
-      amdgpu::dpp::is_src_dpp8(inst_.src0))
+  if (inst_.src0 == amdgpu::SRC_DPP || amdgpu::dpp::is_src_dpp8(inst_.src0))
     throw util::UnimplementedInst(mnemonic());
   if (inst_.src0 == amdgpu::SRC_SDWA) {
     auto &cu = wf.cu();
@@ -5539,58 +8232,62 @@ void VSwapB32Vop1::execute_impl(amdgpu::Wavefront &wf) {
       uint32_t vb = wf.vgpr_alloc().base + src_operands_[0]->encoding_value_;
       uint32_t result[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src0_sel_, sdwa_src0_sext_);
+        result[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                  sdwa_src0_sel_, sdwa_src0_sext_);
       if (sdwa_src0_abs_ || sdwa_src0_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result[i]);
-          if (sdwa_src0_abs_) sv = std::fabs(sv);
-          if (sdwa_src0_neg_) sv = -sv;
+          if (sdwa_src0_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src0_neg_)
+            sv = -sv;
           result[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src0_ = std::make_unique<DppOperand>(
-          *src_operands_[0], result, static_cast<int>(ws));
+      dpp_src0_ = std::make_unique<DppOperand>(*src_operands_[0], result, static_cast<int>(ws));
       src_operands_[0] = dpp_src0_.get();
     }
     if (sdwa_src1_sel_ != amdgpu::sdwa::DWORD && num_src_ > 1) {
       uint32_t vb = wf.vgpr_alloc().base + src0.encoding_value_;
       uint32_t result1[64];
       for (uint32_t i = 0; i < ws; ++i)
-        result1[i] = amdgpu::sdwa::sdwa_src_select(
-            amdgpu::RegisterAccess(cu).read_vgpr(vb, i), sdwa_src1_sel_, sdwa_src1_sext_);
+        result1[i] = amdgpu::sdwa::sdwa_src_select(amdgpu::RegisterAccess(cu).read_vgpr(vb, i),
+                                                   sdwa_src1_sel_, sdwa_src1_sext_);
       if (sdwa_src1_abs_ || sdwa_src1_neg_) {
         for (uint32_t i = 0; i < ws; ++i) {
           float sv = std::bit_cast<float>(result1[i]);
-          if (sdwa_src1_abs_) sv = std::fabs(sv);
-          if (sdwa_src1_neg_) sv = -sv;
+          if (sdwa_src1_abs_)
+            sv = std::fabs(sv);
+          if (sdwa_src1_neg_)
+            sv = -sv;
           result1[i] = std::bit_cast<uint32_t>(sv);
         }
       }
-      dpp_src1_ = std::make_unique<DppOperand>(
-          src0, result1, static_cast<int>(ws));
+      dpp_src1_ = std::make_unique<DppOperand>(src0, result1, static_cast<int>(ws));
     }
   }
-  if (dpp_src0_) vdst.set_delegate(dpp_src0_.get());
-  if (dpp_src1_) src0.set_delegate(dpp_src1_.get());
+  if (dpp_src0_)
+    vdst.set_delegate(dpp_src0_.get());
+  if (dpp_src1_)
+    src0.set_delegate(dpp_src1_.get());
   uint64_t exec = wf.exec();
   for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
-    if (!(exec & (1ULL << lane))) continue;
+    if (!(exec & (1ULL << lane)))
+      continue;
     uint32_t tmp = amdgpu::RegisterAccess(wf).read_lane(vdst, lane);
-    amdgpu::RegisterAccess(wf).write_lane(vdst, lane, amdgpu::RegisterAccess(wf).read_lane(src0, lane));
+    amdgpu::RegisterAccess(wf).write_lane(vdst, lane,
+                                          amdgpu::RegisterAccess(wf).read_lane(src0, lane));
     amdgpu::RegisterAccess(wf).write_lane(src0, lane, tmp);
   }
   if (inst_.src0 == amdgpu::SRC_DPP) {
-    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(
-        wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-        dpp_bound_ctrl_);
+    uint64_t dpp_write_mask = amdgpu::dpp::dpp_write_mask(wf.wf_size(), dpp_ctrl_, dpp_row_mask_,
+                                                          dpp_bank_mask_, dpp_bound_ctrl_);
     if (dpp_write_mask != ~0ULL) {
       uint64_t ex = wf.exec();
       uint32_t vb = wf.vgpr_alloc().base;
       for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
         if ((ex & (1ULL << ln)) && !(dpp_write_mask & (1ULL << ln)))
-          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln,
-              sdwa_old_dst_[ln]);
+          amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, sdwa_old_dst_[ln]);
       }
     }
   }
@@ -5600,7 +8297,8 @@ void VSwapB32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     uint64_t ex = wf.exec();
     uint32_t vb = wf.vgpr_alloc().base;
     for (uint32_t ln = 0; ln < wf.wf_size(); ++ln) {
-      if (!(ex & (1ULL << ln))) continue;
+      if (!(ex & (1ULL << ln)))
+        continue;
       uint32_t dv = amdgpu::RegisterAccess(wf.cu()).read_vgpr(vb + inst_.vdst, ln);
       dv = amdgpu::sdwa::sdwa_dst_merge(dv, sdwa_old_dst_[ln], sdwa_dst_sel_, sdwa_dst_unused_);
       amdgpu::RegisterAccess(wf.cu()).write_vgpr(vb + inst_.vdst, ln, dv);

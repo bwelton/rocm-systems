@@ -4,6 +4,7 @@
 #include "rocjitsu/code/dbt/binary_translator.h"
 
 #include "rocjitsu/analysis/def_use_chain.h"
+#include "rocjitsu/analysis/exec_state.h"
 #include "rocjitsu/analysis/liveness.h"
 #include "rocjitsu/code/amdgpu_code_object.h"
 #include "rocjitsu/code/amdgpu_elf.h"
@@ -1433,7 +1434,10 @@ TranslatedCodeObject BinaryTranslator::translate(const AmdGpuCodeObject &obj) {
           live_before_instructions.data(), live_before_instructions.size());
     }
     const auto liveness_edges = scoped_call_liveness_edges(KernelBlockScope(scope.blocks), text);
-    LivenessAnalysis liveness(KernelBlockScope(scope.blocks), liveness_options, liveness_edges);
+    const ExecMaskAnalysis exec(KernelBlockScope(scope.blocks),
+                                scope.translation->guest_wavefront_size, liveness_edges);
+    LivenessAnalysis liveness(KernelBlockScope(scope.blocks), exec, liveness_options,
+                              liveness_edges);
 
     // Phase 4: translate each relocated body instruction at the current cursor.
     // Return-like s_setpc_b64 instructions are accepted only when they are the

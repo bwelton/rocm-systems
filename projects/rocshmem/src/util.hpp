@@ -387,7 +387,6 @@ __device__ __forceinline__ bool is_last_active_lane() {
   }
 }
 
-
 #define LOAD(VAR) __atomic_load_n((VAR), __ATOMIC_SEQ_CST)
 #define STORE(DST, SRC) __atomic_store_n((DST), (SRC), __ATOMIC_SEQ_CST)
 
@@ -434,11 +433,8 @@ __device__ __noinline__ void copy_bulk(void* dst, void* src,
   }
 }
 
-// ==============================================================================
-// REMAINDER COPY (< 16 Bytes Fast Path)
-// ==============================================================================
 template <CachePolicy LP, CachePolicy SP>
-__device__ __forceinline__ void copy_remainder(uint8_t* dst, uint8_t* src, int size) {
+__device__ __noinline__ void copy_remainder(uint8_t* dst, uint8_t* src, int size) {
   while (size > 0) {
     // Dynamically check alignment at the current pointer position
     uintptr_t align = reinterpret_cast<uintptr_t>(dst) | reinterpret_cast<uintptr_t>(src);
@@ -467,7 +463,7 @@ __device__ __forceinline__ void copy_remainder(uint8_t* dst, uint8_t* src, int s
 }
 
 template <int ChunkSize, CachePolicy LP, CachePolicy SP, int Unroll>
-__device__ __forceinline__ void copy_aligned_body(uint8_t* dst, uint8_t* src,
+__device__ __noinline__ void copy_aligned_body(uint8_t* dst, uint8_t* src,
                                                   size_t size, int tid,
                                                   int stride) {
   uintptr_t dst_addr = reinterpret_cast<uintptr_t>(dst);
@@ -498,7 +494,7 @@ __device__ __forceinline__ void copy_aligned_body(uint8_t* dst, uint8_t* src,
 }
 
 template <CachePolicy LP, CachePolicy SP, int Unroll>
-__device__ __forceinline__ void copy_aligned_best_effort(void* dst, void* src,
+__device__ __noinline__ void copy_aligned_best_effort(void* dst, void* src,
                                                          size_t size, int tid,
                                                          int stride) {
   auto* dst_bytes = static_cast<uint8_t*>(dst);

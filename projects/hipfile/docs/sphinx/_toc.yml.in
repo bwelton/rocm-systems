@@ -14,6 +14,8 @@ subtrees:
         title: Set up an NVMeoF disk
       - file: install/setup-nfsordma
         title: Set up an NFSoRDMA share
+      - file: install/limitations
+        title: Limitations
   - caption: How to
     entries:
       - file: how-to/register-file-and-buffer

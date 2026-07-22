@@ -39,6 +39,11 @@ Partition and format the drive
    The following commands erase all data on the target drive. Double-check
    the device path before proceeding.
 
+.. note::
+
+   The filesystem must sit directly on the drive's partition, as shown. For
+   block layers that break hipFile's direct path, see :doc:`./limitations`.
+
 Create a single partition on the whole drive.
 
 .. code:: shell

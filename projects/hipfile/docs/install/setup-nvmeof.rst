@@ -16,11 +16,10 @@ Prerequisites
 
 - Version 31.40 or newer of the ``amdgpu-dkms`` driver
 - ``nvme-cli`` installed on the initiator (client) system
-- Network or fabric connectivity to an NVMeoF target. This guide's examples
-  use RDMA; TCP is also supported.
-- The ``nvmet`` and ``nvmet-rdma`` (or ``nvmet-tcp``) kernel modules loaded on
-  the target
-- The ``nvme-rdma`` (or ``nvme-tcp``) kernel module loaded on the initiator
+- RDMA fabric connectivity to an NVMeoF target. hipFile's optimized I/O
+  requires an RDMA transport.
+- The ``nvmet`` and ``nvmet-rdma`` kernel modules loaded on the target
+- The ``nvme-rdma`` kernel module loaded on the initiator
 - Root or ``sudo`` access to discover, connect, and mount the device
 - A partition on the target with a filesystem hipFile supports already set up.
   See :doc:`./setup-local-nvme` for an example of partitioning and formatting

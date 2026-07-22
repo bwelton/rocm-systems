@@ -15,7 +15,7 @@ Prerequisites
 =============
 
 - Version 31.40 or newer of the ``amdgpu-dkms`` driver
-- An InfiniBand or RoCE fabric connecting the NFS server and client
+- An RDMA or RoCE fabric connecting the NFS server and client
 - ``nfs-kernel-server`` installed on the server, with the ``svcrdma`` kernel
   module available
 - ``nfs-common`` installed on the client, with the ``xprtrdma`` kernel module
@@ -26,10 +26,10 @@ Prerequisites
   the transfer is fully zero-copy end-to-end depends on the NFS server's own
   RDMA support for its storage backend; consult your NFS server documentation.
 
-Configure the InfiniBand interface
+Configure the RDMA interface
 ====================================
 
-Configure a static IP address on the InfiniBand or RoCE interface on the
+Configure a static IP address on the RDMA or RoCE interface on the
 server. This example uses ``netplan``; substitute your distribution's network
 configuration tool as needed. Create ``/etc/netplan/<config>.yaml`` with the
 following content, replacing ``<ib_interface>`` and ``<server_ip>/<prefix>``

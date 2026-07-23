@@ -110,8 +110,8 @@ TEST_F(roctx_client_test, constructor_creates_controller)
                                              .use_timemory           = true,
                                              .perfetto_annotations   = false,
                                              .selected_trace_regions = "TestRegion" };
-    roctx_client<mock_marker_policy> client(config);
-    EXPECT_NE(client.get_session(), nullptr);
+    rocprofsys::control::session     session;
+    roctx_client<mock_marker_policy> client(session, config);
 }
 
 TEST_F(roctx_client_test, constructor_without_region_filter)
@@ -123,8 +123,8 @@ TEST_F(roctx_client_test, constructor_without_region_filter)
                                              .use_timemory           = true,
                                              .perfetto_annotations   = false,
                                              .selected_trace_regions = "" };
-    roctx_client<mock_marker_policy> client(config);
-    EXPECT_NE(client.get_session(), nullptr);
+    rocprofsys::control::session     session;
+    roctx_client<mock_marker_policy> client(session, config);
     EXPECT_FALSE(client.get_trigger().filter_active());
 }
 
@@ -137,7 +137,8 @@ TEST_F(roctx_client_test, constructor_with_region_filter)
                                              .use_timemory           = true,
                                              .perfetto_annotations   = false,
                                              .selected_trace_regions = "Region 1" };
-    roctx_client<mock_marker_policy> client(config);
+    rocprofsys::control::session     session;
+    roctx_client<mock_marker_policy> client(session, config);
     EXPECT_TRUE(client.get_trigger().filter_active());
 }
 
@@ -150,7 +151,8 @@ TEST_F(roctx_client_test, should_write_no_filter)
                                              .use_timemory           = true,
                                              .perfetto_annotations   = false,
                                              .selected_trace_regions = "" };
-    roctx_client<mock_marker_policy> client(config);
+    rocprofsys::control::session     session;
+    roctx_client<mock_marker_policy> client(session, config);
     EXPECT_TRUE(client.get_trigger().should_write_markers());
 }
 
@@ -163,7 +165,8 @@ TEST_F(roctx_client_test, should_write_with_filter_not_in_region)
                                              .use_timemory           = true,
                                              .perfetto_annotations   = false,
                                              .selected_trace_regions = "Region 1" };
-    roctx_client<mock_marker_policy> client(config);
+    rocprofsys::control::session     session;
+    roctx_client<mock_marker_policy> client(session, config);
     EXPECT_FALSE(client.get_trigger().should_write_markers());
 }
 
@@ -186,6 +189,8 @@ protected:
     int start_count = 0;
     int stop_count  = 0;
 
+    rocprofsys::control::session m_session;
+
     /// Create a client and subscribe callback counters on its session.
     /// Uses pause_resume_enabled=true with no backends (perfetto/timemory off)
     /// so trigger.should_write_markers() purely reflects the trigger state.
@@ -196,10 +201,10 @@ protected:
                                      .use_timemory           = false,
                                      .perfetto_annotations   = false,
                                      .selected_trace_regions = regions };
-        auto                 client = std::make_unique<roctx_client_t>(config);
+        auto                 client = std::make_unique<roctx_client_t>(m_session, config);
 
-        auto ctrl = client->get_session();
-        ctrl->subscribe(
+        auto& ctrl = client->get_session();
+        ctrl.subscribe(
             { [this]() { stop_count++; }, [this]() { start_count++; }, "test_counters" });
 
         return client;
@@ -529,13 +534,13 @@ TEST_F(roctx_client_control_test, multiple_target_regions)
 // With no actions recorded, the resolved state defaults back to active.
 TEST_F(roctx_client_control_test, shutdown_clears_state)
 {
-    auto client = make_client("Region 1");
-    auto ctrl   = client->get_session();
+    auto  client = make_client("Region 1");
+    auto& ctrl   = client->get_session();
 
     client->get_trigger().on_range_start(1, "Region 1");
     EXPECT_TRUE(client->get_trigger().should_write_markers());
 
-    ctrl->shutdown();
+    ctrl.shutdown();
 
     EXPECT_TRUE(client->get_trigger().filter_active());
     EXPECT_TRUE(client->get_trigger().should_write_markers());
@@ -736,6 +741,8 @@ protected:
     int start_count = 0;
     int stop_count  = 0;
 
+    rocprofsys::control::session m_session;
+
     std::unique_ptr<roctx_client_t> make_client(const std::string& regions)
     {
         const roctx_config_t config{ .pause_resume_enabled   = true,
@@ -743,10 +750,10 @@ protected:
                                      .use_timemory           = false,
                                      .perfetto_annotations   = false,
                                      .selected_trace_regions = regions };
-        auto                 client = std::make_unique<roctx_client_t>(config);
+        auto                 client = std::make_unique<roctx_client_t>(m_session, config);
 
-        auto ctrl = client->get_session();
-        ctrl->subscribe(
+        auto& ctrl = client->get_session();
+        ctrl.subscribe(
             { [this]() { stop_count++; }, [this]() { start_count++; }, "test_counters" });
 
         return client;
@@ -889,6 +896,8 @@ protected:
         rocprofsys::control::session& m_session;
     };
 
+    rocprofsys::control::session m_session;
+
     std::unique_ptr<roctx_client_t> make_client(const std::string& regions = "")
     {
         const roctx_config_t config{ .pause_resume_enabled   = false,
@@ -896,13 +905,13 @@ protected:
                                      .use_timemory           = false,
                                      .perfetto_annotations   = false,
                                      .selected_trace_regions = regions };
-        return std::make_unique<roctx_client_t>(config);
+        return std::make_unique<roctx_client_t>(m_session, config);
     }
 
     static bool observed_should_write(const roctx_client_t& client)
     {
         return client.get_trigger().should_write_markers() &&
-               client.get_session()->is_active_excluding_trigger(
+               client.get_session().is_active_excluding_trigger(
                    client.get_trigger().name());
     }
 };
@@ -915,10 +924,10 @@ TEST_F(roctx_marker_gating_test, should_write_true_when_session_fully_active)
 
 TEST_F(roctx_marker_gating_test, should_write_false_when_session_paused_by_other_trigger)
 {
-    auto client  = make_client();
-    auto session = client->get_session();
+    auto  client  = make_client();
+    auto& session = client->get_session();
 
-    other_trigger other{ *session };
+    other_trigger other{ session };
     other.set_action(rocprofsys::control::action::pause);
 
     ASSERT_TRUE(client->get_trigger().should_write_markers())

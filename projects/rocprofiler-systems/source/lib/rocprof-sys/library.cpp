@@ -120,6 +120,8 @@ std::atomic<bool>  rocprofsys_finalization_done{ false };
 auto               _timemory_manager  = tim::manager::instance();
 auto               _timemory_settings = tim::settings::shared_instance();
 
+control::session g_control_session;
+
 void
 set_metadata_process_start_timestamp(std::int64_t _ts)
 {
@@ -715,8 +717,8 @@ rocprofsys_init_tooling_hidden(void)
             trace_cache::get_buffer_storage().start(getpid());
         }
 
-        auto session = rocprofiler_sdk::get_session();
-        if(session)
+        rocprofiler_sdk::bind_session(g_control_session);
+
         {
             using shmem_t = component::shmem_gotcha<rocprofsys::DefaultSHMEMPolicy>;
             using ucx_t   = component::ucx_gotcha<rocprofsys::DefaultUCXPolicy>;
@@ -738,7 +740,7 @@ rocprofsys_init_tooling_hidden(void)
             } };
             // clang-format on
             for(const auto& sub : subscribers)
-                session->subscribe(sub);
+                g_control_session.subscribe(sub);
 
             if(auto _trace_specs = constraint::get_trace_specs(); !_trace_specs.empty())
             {
@@ -754,7 +756,7 @@ rocprofsys_init_tooling_hidden(void)
                 // per-category runtime_enabled trait so those sites gate off
                 // during the delay/duration window. Only registered when a
                 // trace window is configured.
-                session->subscribe(
+                g_control_session.subscribe(
                     { []() {
                          categories::disable_categories(config::get_enabled_categories());
                      },
@@ -767,13 +769,13 @@ rocprofsys_init_tooling_hidden(void)
                 {
                     g_posix_window_clock.emplace(CLOCK_PROCESS_CPUTIME_ID);
                     g_posix_trace_window =
-                        make_time_window(*session, *g_posix_window_clock,
+                        make_time_window(g_control_session, *g_posix_window_clock,
                                          posix_trace_window_t::config{ _delay, _dur });
                 }
                 else
                 {
                     g_trace_window =
-                        make_time_window(*session, g_trace_window_clock,
+                        make_time_window(g_control_session, g_trace_window_clock,
                                          trace_window_t::config{ _delay, _dur });
                 }
             }
@@ -781,7 +783,7 @@ rocprofsys_init_tooling_hidden(void)
             if(const auto _samp_dur = config::get_sampling_duration(); _samp_dur > 0.0)
             {
                 g_sampling_dur_window = make_time_window(
-                    *session, g_sampling_dur_window_clock,
+                    g_control_session, g_sampling_dur_window_clock,
                     trace_window_t::config{
                         {},
                         std::chrono::nanoseconds{
@@ -789,7 +791,7 @@ rocprofsys_init_tooling_hidden(void)
                     control::scope::sampling_only);
             }
 
-            session->force_initial_pause();
+            g_control_session.force_initial_pause();
         }
 
         set_state(State::Active);  // set to active as very last operation
@@ -1028,6 +1030,9 @@ rocprofsys_finalize_hidden(void)
         LOG_DEBUG("Shutting down ROCm...");
         rocprofiler_sdk::shutdown();
 
+        LOG_DEBUG("Shutting down control session...");
+        g_control_session.shutdown();
+
         auto&      _manager = rocprofsys::trace_cache::cache_manager::get_instance();
         const auto _agents  = get_agent_manager_instance().get_agents();
         _manager.shutdown();
@@ -1140,6 +1145,9 @@ rocprofsys_finalize_hidden(void)
 
     LOG_DEBUG("Shutting down ROCm...");
     rocprofiler_sdk::shutdown();
+
+    LOG_DEBUG("Shutting down control session...");
+    g_control_session.shutdown();
 
     LOG_DEBUG("Stopping and destroying instrumentation bundles...");
     auto* _bundles = instrumentation_bundles::get();

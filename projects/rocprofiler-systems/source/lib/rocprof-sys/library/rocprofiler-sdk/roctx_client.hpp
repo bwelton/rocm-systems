@@ -71,7 +71,7 @@ private:
     [[nodiscard]] bool should_write() const
     {
         return m_trigger->should_write_markers() &&
-               m_session.is_active_excluding_trigger(m_trigger->name());
+               m_session.is_active_without(m_trigger->name());
     }
 
     void handle_marker_core_enter(rocprofiler_callback_tracing_record_t record,

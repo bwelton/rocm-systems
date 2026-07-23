@@ -185,8 +185,7 @@ public:
 
 private:
   void analyze(KernelBlockScope blocks, const ExecMaskAnalysis &exec,
-               const LivenessAnalysisOptions &options,
-               std::span<const ScopedCfgEdge> extra_edges);
+               const LivenessAnalysisOptions &options, std::span<const ScopedCfgEdge> extra_edges);
 
   uint16_t min_free_vgpr_ = 0;
   uint16_t max_free_vgpr_ = 0;

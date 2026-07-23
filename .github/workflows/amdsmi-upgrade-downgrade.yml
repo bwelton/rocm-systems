@@ -104,19 +104,21 @@ jobs:
           set -e
           # Re-package the same build tree at two versions via
           # ROCM_LIBPATCH_VERSION (the 4th version component); no rebuild.
-          # Select the MAIN package only (exclude the -tests package, which the
-          # same glob would otherwise also match).
+          # Select the MAIN package only (exclude the -tests package). Match by
+          # build order rather than a hardcoded version so a version bump does
+          # not silently break the selection: after the first cpack only v1
+          # exists, and after the second the newest by version sort is v2.
           mkdir -p /tmp/pkgs
-          pick_main() {
+          main_pkgs() {
             find "$BUILD_DIR" -maxdepth 1 -name "amd-smi-lib[-_]*.${{matrix.ext}}" \
-              | grep -v -- '-tests' | grep -- "$1" | head -1
+              | grep -v -- '-tests' | sort -V
           }
           ROCM_LIBPATCH_VERSION=1 cmake "$BUILD_DIR" >/dev/null
           ( cd "$BUILD_DIR" && cpack -G ${{matrix.generator}} )
-          cp "$(pick_main '26.5.0.1')" /tmp/pkgs/old.${{matrix.ext}}
+          cp "$(main_pkgs | head -1)" /tmp/pkgs/old.${{matrix.ext}}
           ROCM_LIBPATCH_VERSION=2 cmake "$BUILD_DIR" >/dev/null
           ( cd "$BUILD_DIR" && cpack -G ${{matrix.generator}} )
-          cp "$(pick_main '26.5.0.2')" /tmp/pkgs/new.${{matrix.ext}}
+          cp "$(main_pkgs | tail -1)" /tmp/pkgs/new.${{matrix.ext}}
           ls -l /tmp/pkgs
 
       - name: Install old, upgrade to new, downgrade to old

@@ -1495,6 +1495,24 @@ void hip_capture_init() {
 
 void hip_capture_shutdown() {
   hip_capture_uninstall();
+
+  // Remove the crash-time handler installed in hip_capture_init() BEFORE we
+  // finalize the writer. On Windows this handler is a Vectored Exception Handler
+  // registered at priority 1, so it runs first on EVERY exception in the process
+  // — including the benign first-chance exceptions the PAL/UMD driver raises
+  // while tearing down the device at process exit. Left installed, those re-enter
+  // hrr_clr_crash_callback() -> emergency_finalize(), which takes the writer lock
+  // and performs CRT file I/O (_open/_write/_commit) from an exception-handler
+  // context while teardown may already hold CRT/loader locks — an intermittent
+  // deadlock that hangs the capture subprocess at exit and never lets it return.
+  // Because Windows does not reap orphaned children, that hung process keeps the
+  // PAL device and blocks every subsequent GPU test in the CTest shard, turning
+  // one hang into a cascade of 600 s timeouts (rocm-systems#8772: Windows
+  // gfx110X hip-tests (PAL) shard 1/4). Uninstalling here — symmetric with the
+  // install in hip_capture_init() — clears the callback and detaches the handler
+  // so nothing can fire during the remaining teardown.
+  amd::Os::uninstallExceptionHandlers();
+
   hrr_cap::writer::flush(hip_capture_output_dir());
   hrr_cap::writer::close();
 

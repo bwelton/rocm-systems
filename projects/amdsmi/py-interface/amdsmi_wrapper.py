@@ -234,9 +234,14 @@ def _load_library():
     # TheRock artifact layout: this file is at <root>/share/amd_smi/amdsmi,
     # the library at <root>/lib. A venv has no ld.so.conf.d entry, so resolve
     # the SONAME relative to this file before relying on the dynamic linker.
+    # A present-but-unloadable file (missing deps) must not shadow the system
+    # linker lookup, so fall through on OSError.
     therock = Path(__file__).resolve().parents[3] / "lib" / _AMDSMI_LIB_SONAME
     if therock.exists():
-        return ctypes.CDLL(str(therock), mode=mode), str(therock)
+        try:
+            return ctypes.CDLL(str(therock), mode=mode), str(therock)
+        except OSError:
+            pass
 
     return ctypes.CDLL(_AMDSMI_LIB_SONAME, mode=mode), _AMDSMI_LIB_SONAME
 

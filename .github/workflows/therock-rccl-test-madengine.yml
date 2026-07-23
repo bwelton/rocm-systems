@@ -67,6 +67,12 @@ jobs:
       RESULTS_DIR: "/apps/rccl-ci/perf"
       WORK_DIR: "/apps/rccl-ci/workdir/${{ github.run_id }}"
     steps:
+      - name: Checkout TheRock repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: "ROCm/TheRock"
+          ref: 2e7c190b99caa226a8644eda6eca720b3db102d5 # 2026-07-22
+
       - name: Checkout rocm-systems scripts
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -87,23 +93,14 @@ jobs:
               ;;
           esac
 
-      - name: Configure AWS Credentials
-        if: ${{ !github.event.pull_request.head.repo.fork }}
-        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
-        with:
-          aws-region: us-east-2
-          role-to-assume: arn:aws:iam::692859939525:role/therock-artifacts-external
-
       - name: Fetch RCCL artifacts
         run: |
-          mkdir -p "${OUTPUT_ARTIFACTS_DIR}"
-          if [ -n "${ARTIFACT_RUN_ID}" ]; then
-            echo "Fetching artifacts from run ${ARTIFACT_RUN_ID}..."
-            # Use TheRock artifact manager if available, otherwise artifacts
-            # should already be at OUTPUT_ARTIFACTS_DIR from the build job
-          fi
-          echo "Artifact directory: ${OUTPUT_ARTIFACTS_DIR}"
-          ls -la "${OUTPUT_ARTIFACTS_DIR}" || true
+          pip install -r requirements.txt
+          python build_tools/install_rocm_from_artifacts.py \
+            --run-id="${ARTIFACT_RUN_ID}" \
+            --artifact-group="${{ inputs.artifact_group }}" \
+            --output-dir="${OUTPUT_ARTIFACTS_DIR}" \
+            --rccl
 
       - name: Setup Python environment
         run: |

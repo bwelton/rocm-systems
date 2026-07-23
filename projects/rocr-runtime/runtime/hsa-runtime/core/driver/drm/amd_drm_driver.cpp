@@ -446,6 +446,9 @@ amdgpu_device_handle LibDrmDevForNode(uint32_t node) {
 
 hsa_status_t DrmDriver::SvmSetAttr(void* base, size_t size,
                                    const hsa_amd_svm_attribute_pair_t* attribs, size_t count) {
+  if (count == 0)
+    return amdgpu_svm_reset_attr(LibDrmDevForNode(core::Runtime::runtime_singleton_->gpu_ids()[0]), reinterpret_cast<uint64_t>(base), size);
+
   const auto& gpu_nodes = core::Runtime::runtime_singleton_->gpu_ids();
 
   if (gpu_nodes.empty())

@@ -19,6 +19,8 @@
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>
 
+#include "scoped_temp.h"
+
 #include <algorithm>
 #include <cstdlib>
 #include <cstdio>
@@ -1204,6 +1206,9 @@ TEST_F(Gfx950RaceTest, f64_vgpr_safe) {
 }
 
 int main(int argc, char **argv) {
+  rocjitsu::test::ScopedTempDirectory sink_dir("rocjitsu-race-gfx950-");
+  if (setenv("RJ_SINK_DIR", sink_dir.path().c_str(), 1) != 0)
+    return 1;
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();
 }

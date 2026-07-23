@@ -621,6 +621,7 @@ add_executable(
 target_include_directories(
     rj_dbt_translate_smoke_test
     PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
         ${CMAKE_SOURCE_DIR}/lib/rocjitsu/include
         ${CMAKE_SOURCE_DIR}/lib/rocjitsu/src
 )
@@ -907,6 +908,7 @@ target_compile_definitions(
 target_include_directories(
     hsa_hooks_unit_test
     PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
         ${CMAKE_SOURCE_DIR}/lib/rocjitsu/include
         ${CMAKE_SOURCE_DIR}/lib/rocjitsu/src
         ${CMAKE_SOURCE_DIR}/lib/util/include
@@ -1832,11 +1834,16 @@ if(RJ_ENABLE_HIP_TESTS)
                 ${AMDCXX} -x hip --offload-arch=${ARG_ARCH}
                 --rocm-path=${ROCM_PATH} -std=c++20 -O2
                 ${RJ_HIP_SANITIZER_FLAGS} -isystem ${GTEST_INC}
-                -I${CMAKE_CURRENT_SOURCE_DIR} -o ${HIP_TEST_BIN} ${HIP_TEST_SRC}
-                ${HIP_EXTRA_LIBS} -L${GTEST_LIB_DIR} -lgtest -lpthread
-                -Wl,-rpath,${GTEST_LIB_DIR} -Wl,-rpath,${RJ_HSA_LIBRARY_DIR}
-                ${RJ_HIP_SANITIZER_LINK_FLAGS}
-            DEPENDS ${HIP_TEST_SRC} GTest::gtest GTest::gtest_main
+                -I${CMAKE_CURRENT_SOURCE_DIR}
+                -I${CMAKE_CURRENT_FUNCTION_LIST_DIR} -o ${HIP_TEST_BIN}
+                ${HIP_TEST_SRC} ${HIP_EXTRA_LIBS} -L${GTEST_LIB_DIR} -lgtest
+                -lpthread -Wl,-rpath,${GTEST_LIB_DIR}
+                -Wl,-rpath,${RJ_HSA_LIBRARY_DIR} ${RJ_HIP_SANITIZER_LINK_FLAGS}
+            DEPENDS
+                ${HIP_TEST_SRC}
+                ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/scoped_temp.h
+                GTest::gtest
+                GTest::gtest_main
             COMMENT "Building ${TEST_NAME} with amdclang++ -x hip (${ARG_ARCH})"
             VERBATIM
         )
@@ -2157,9 +2164,9 @@ if(RJ_ENABLE_HIP_TESTS)
             ARCH gfx950
             SOURCE logging/hip_logging_test.hip
         )
-        set(LOGGING_SINK_DIR ${CMAKE_CURRENT_BINARY_DIR}/logging_test_output)
-        set(LOGGING_RUNTIME_DIR ${LOGGING_SINK_DIR}/runtime)
-        file(MAKE_DIRECTORY ${LOGGING_SINK_DIR})
+        set(LOGGING_RUNTIME_DIR
+            ${CMAKE_CURRENT_BINARY_DIR}/logging_test_runtime
+        )
         file(MAKE_DIRECTORY ${LOGGING_RUNTIME_DIR})
         rj_add_hip_test_case(
             hip_logging_test "LoggingTest.dispatch_logged"
@@ -2168,7 +2175,6 @@ if(RJ_ENABLE_HIP_TESTS)
                 "ROCJITSU_RUNTIME_DIR=${LOGGING_RUNTIME_DIR}"
                 "RJ_LOG=1"
                 "RJ_SINKS=file"
-                "RJ_SINK_DIR=${LOGGING_SINK_DIR}"
         )
 
         # --- Profiled plugin group end-to-end test ---
@@ -2177,9 +2183,9 @@ if(RJ_ENABLE_HIP_TESTS)
             ARCH gfx950
             SOURCE logging/hip_profiled_plugin_test.hip
         )
-        set(PROFILED_SINK_DIR ${CMAKE_CURRENT_BINARY_DIR}/profiled_test_output)
-        set(PROFILED_RUNTIME_DIR ${PROFILED_SINK_DIR}/runtime)
-        file(MAKE_DIRECTORY ${PROFILED_SINK_DIR})
+        set(PROFILED_RUNTIME_DIR
+            ${CMAKE_CURRENT_BINARY_DIR}/profiled_test_runtime
+        )
         file(MAKE_DIRECTORY ${PROFILED_RUNTIME_DIR})
         rj_add_hip_test_case(
             hip_profiled_plugin_test "ProfiledPluginTest.hook_profile_output"
@@ -2188,7 +2194,6 @@ if(RJ_ENABLE_HIP_TESTS)
                 "ROCJITSU_RUNTIME_DIR=${PROFILED_RUNTIME_DIR}"
                 "RJ_USE_PROFILED_EXECUTION_PLUGIN_GROUP=1"
                 "RJ_SINKS=file"
-                "RJ_SINK_DIR=${PROFILED_SINK_DIR}"
         )
 
         add_subdirectory(race-detector)

@@ -7,6 +7,8 @@
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>
 
+#include "scoped_temp.h"
+
 #include <cstdlib>
 #include <cstdint>
 #include <fstream>
@@ -14,6 +16,9 @@
 #include <vector>
 
 int main(int argc, char **argv) {
+  rocjitsu::test::ScopedTempDirectory sink_dir("rocjitsu-race-gfx1151-");
+  if (setenv("RJ_SINK_DIR", sink_dir.path().c_str(), 1) != 0)
+    return 1;
   ::testing::InitGoogleTest(&argc, argv);
   int rc = RUN_ALL_TESTS();
   (void)hipDeviceReset();

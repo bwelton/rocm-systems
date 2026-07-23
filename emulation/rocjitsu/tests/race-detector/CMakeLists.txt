@@ -23,9 +23,7 @@ endif()
 set(RJ_RACE_GFX1151_CONFIG ${CMAKE_SOURCE_DIR}/configs/gfx1151.json)
 
 function(rj_add_gfx950_race_test_case TEST_CASE)
-    set(SINK_DIR ${CMAKE_CURRENT_BINARY_DIR}/racetest_gfx950_${TEST_CASE})
-    set(RUNTIME_DIR ${SINK_DIR}/runtime)
-    file(MAKE_DIRECTORY ${SINK_DIR})
+    set(RUNTIME_DIR ${CMAKE_CURRENT_BINARY_DIR}/runtime_gfx950_${TEST_CASE})
     file(MAKE_DIRECTORY ${RUNTIME_DIR})
     rj_add_hip_test_case(
         hip_race_tests_gfx950 "Gfx950RaceTest.${TEST_CASE}"
@@ -36,14 +34,11 @@ function(rj_add_gfx950_race_test_case TEST_CASE)
             "ROCJITSU_RUNTIME_DIR=${RUNTIME_DIR}"
             "RJ_RACE=1"
             "RJ_SINKS=file"
-            "RJ_SINK_DIR=${SINK_DIR}"
     )
 endfunction()
 
 function(rj_add_gfx1151_race_test_case TEST_CASE)
-    set(SINK_DIR ${CMAKE_CURRENT_BINARY_DIR}/racetest_gfx1151_${TEST_CASE})
-    set(RUNTIME_DIR ${SINK_DIR}/runtime)
-    file(MAKE_DIRECTORY ${SINK_DIR})
+    set(RUNTIME_DIR ${CMAKE_CURRENT_BINARY_DIR}/runtime_gfx1151_${TEST_CASE})
     file(MAKE_DIRECTORY ${RUNTIME_DIR})
     rj_add_hip_test_case(
         hip_race_tests_gfx1151 "Gfx1151RaceTest.${TEST_CASE}"
@@ -54,7 +49,6 @@ function(rj_add_gfx1151_race_test_case TEST_CASE)
             "ROCJITSU_RUNTIME_DIR=${RUNTIME_DIR}"
             "RJ_RACE=1"
             "RJ_SINKS=file"
-            "RJ_SINK_DIR=${SINK_DIR}"
     )
 endfunction()
 

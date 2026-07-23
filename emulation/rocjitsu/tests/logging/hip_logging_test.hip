@@ -8,6 +8,8 @@
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>
 
+#include "scoped_temp.h"
+
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -67,6 +69,9 @@ TEST(LoggingTest, dispatch_logged) {
 }
 
 int main(int argc, char **argv) {
+  rocjitsu::test::ScopedTempDirectory sink_dir("rocjitsu-logging-");
+  if (setenv("RJ_SINK_DIR", sink_dir.path().c_str(), 1) != 0)
+    return 1;
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();
 }

@@ -91,8 +91,9 @@ def main() -> int:
     for interp in interpreters:
         ver = subprocess.run(
             [interp, "-c", "import sys; print('%d.%d.%d' % sys.version_info[:3])"],
-            capture_output=True,
-            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            universal_newlines=True,
         ).stdout.strip()
         print(f"=== {interp} (Python {ver}) ===")
         try:

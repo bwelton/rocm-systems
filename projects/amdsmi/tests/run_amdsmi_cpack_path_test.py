@@ -43,7 +43,13 @@ MODULE_MARKER = re.compile(r"(site-packages|dist-packages)/amdsmi/amdsmi_interfa
 
 
 def _list_deb(pkg: Path) -> list:
-    out = subprocess.run(["dpkg", "-c", str(pkg)], capture_output=True, text=True, check=True)
+    out = subprocess.run(
+        ["dpkg", "-c", str(pkg)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        universal_newlines=True,
+        check=True,
+    )
     # dpkg -c lines end with the path (may be "./usr/lib/..."); take the last field.
     paths = []
     for line in out.stdout.splitlines():
@@ -54,7 +60,13 @@ def _list_deb(pkg: Path) -> list:
 
 
 def _list_rpm(pkg: Path) -> list:
-    out = subprocess.run(["rpm", "-qpl", str(pkg)], capture_output=True, text=True, check=True)
+    out = subprocess.run(
+        ["rpm", "-qpl", str(pkg)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        universal_newlines=True,
+        check=True,
+    )
     return [ln.strip() for ln in out.stdout.splitlines() if ln.strip()]
 
 

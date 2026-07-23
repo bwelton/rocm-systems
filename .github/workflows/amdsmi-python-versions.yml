@@ -36,13 +36,24 @@ permissions:
 jobs:
   python-version-tests:
     name: Python ${{matrix.python-version}}
-    runs-on: ubuntu-22.04
+    runs-on: ${{matrix.runner}}
     strategy:
       fail-fast: false
       matrix:
         # 3.6.8 is the supported floor; the rest cover each later minor up to
-        # the current release. setup-python resolves each to its latest patch.
-        python-version: ['3.6', '3.7', '3.8', '3.9', '3.10', '3.11', '3.12', '3.13']
+        # the current release. setup-python only provides 3.6/3.7 on the
+        # ubuntu-20.04 image, so those legs pin that runner; newer minors use
+        # ubuntu-22.04. setup-python resolves each to its latest patch.
+        include:
+          - { python-version: '3.6',  runner: ubuntu-20.04 }
+          - { python-version: '3.7',  runner: ubuntu-20.04 }
+          - { python-version: '3.8',  runner: ubuntu-22.04 }
+          - { python-version: '3.9',  runner: ubuntu-22.04 }
+          - { python-version: '3.10', runner: ubuntu-22.04 }
+          - { python-version: '3.11', runner: ubuntu-22.04 }
+          - { python-version: '3.12', runner: ubuntu-22.04 }
+          - { python-version: '3.13', runner: ubuntu-22.04 }
+          - { python-version: '3.14', runner: ubuntu-22.04 }
 
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd

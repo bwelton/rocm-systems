@@ -326,8 +326,8 @@ class TestSetGpuClkLimitCallSite(unittest.TestCase):
         freq_info = {"frequency": list(dpm_hz)}
         self.interface.amdsmi_get_clk_freq = lambda _h, _c: freq_info
         set_calls = []
-        self.interface.amdsmi_set_gpu_clk_limit = (
-            lambda _h, ct, lt, v: set_calls.append((ct, lt, v))
+        self.interface.amdsmi_set_gpu_clk_limit = lambda _h, ct, lt, v: set_calls.append(
+            (ct, lt, v)
         )
 
         logger = _RecordingLogger()
@@ -382,9 +382,7 @@ class TestSetGpuClkLimitCallSite(unittest.TestCase):
 
     def test_min_set_proceeds_when_max_clk_na(self):
         # F-1 (symmetric): an unreadable max bound must not block a min-set.
-        set_calls, message = self._run_clk_limit(
-            "fclk", "min", 1500, min_clk=1000, max_clk="N/A"
-        )
+        set_calls, message = self._run_clk_limit("fclk", "min", 1500, min_clk=1000, max_clk="N/A")
         self.assertEqual(set_calls, [("fclk", "min", 1500)])
         self.assertIn("Successfully changed", message)
 

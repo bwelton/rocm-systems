@@ -44,8 +44,10 @@ jobs:
         run: |
           set -euo pipefail
           zypper --non-interactive refresh
+          # Leap 15.6's default gcc is 7.5, below the project's required 9.0;
+          # install gcc12 explicitly and select it for the build below.
           zypper --non-interactive install -y \
-            git gcc gcc-c++ cmake make rpm-build \
+            git gcc12 gcc12-c++ cmake make rpm-build \
             libdrm-devel libnl3-devel libmnl-devel \
             python3 python3-devel
 
@@ -58,7 +60,8 @@ jobs:
         working-directory: projects/amdsmi
         run: |
           set -euo pipefail
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_ESMI_LIB=ON
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_ESMI_LIB=ON \
+            -DCMAKE_C_COMPILER=gcc-12 -DCMAKE_CXX_COMPILER=g++-12
           cmake --build build -j"$(nproc)"
           cd build && cpack -G RPM
 
@@ -78,13 +81,15 @@ jobs:
             echo "ERROR: no pythonXY requirement found in the SLES RPM"
             exit 1
           fi
-          # The required package must exist in the SLES repositories.
+          # The required token is a virtual capability (e.g. python36 is
+          # provided by the python3 package), so search providers, not package
+          # names -- a plain name search wrongly reports it as missing.
           PKG=$(echo "$REQ" | awk '{print $1}')
-          if ! zypper --non-interactive search --match-exact "$PKG" >/dev/null 2>&1; then
-            echo "ERROR: required package '$PKG' is not available in zypper"
+          if ! zypper --non-interactive search --provides --match-exact "$PKG" >/dev/null 2>&1; then
+            echo "ERROR: nothing provides '$PKG' in zypper"
             exit 1
           fi
-          echo "PASS: $PKG is a real, installable package"
+          echo "PASS: $PKG is provided by an installable package"
 
       - name: Assert the module ships on an import path
         working-directory: projects/amdsmi

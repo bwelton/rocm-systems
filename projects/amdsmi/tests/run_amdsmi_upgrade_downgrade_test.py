@@ -68,12 +68,17 @@ def _verify() -> None:
     # CLI runs (version works without a GPU).
     if shutil.which("amd-smi"):
         _run(["amd-smi", "version"])
-    # The ld.so.conf.d entry the postinst writes must exist and resolve.
+    # The ld.so.conf.d entry the postinst writes must survive install AND
+    # upgrade. A prior package's %postun/prerm running after the new %post can
+    # delete it (RPM transaction ordering), leaving the new package without its
+    # linker registration -- so require the file rather than skipping when it is
+    # absent, which is exactly the broken-upgrade state this test must catch.
     conf = Path("/etc/ld.so.conf.d/x86_64-libamd_smi_lib.conf")
-    if conf.is_file():
-        libdir = conf.read_text().strip().splitlines()[0].strip()
-        if not list(Path(libdir).glob("libamd_smi.so*")):
-            sys.exit(f"ld.so.conf.d points at {libdir} but no libamd_smi.so is there")
+    if not conf.is_file():
+        sys.exit(f"linker registration {conf} is missing after install/upgrade")
+    libdir = conf.read_text().strip().splitlines()[0].strip()
+    if not list(Path(libdir).glob("libamd_smi.so*")):
+        sys.exit(f"ld.so.conf.d points at {libdir} but no libamd_smi.so is there")
 
 
 def _detect_manager() -> str:

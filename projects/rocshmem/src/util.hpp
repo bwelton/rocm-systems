@@ -434,7 +434,7 @@ __device__ __noinline__ void copy_bulk(void* dst, void* src,
 }
 
 template <CachePolicy LP, CachePolicy SP>
-__device__ __noinline__ void copy_remainder(uint8_t* dst, uint8_t* src, int size) {
+__device__ __forceinline__ void copy_remainder(uint8_t* dst, uint8_t* src, int size) {
   while (size > 0) {
     // Dynamically check alignment at the current pointer position
     uintptr_t align = reinterpret_cast<uintptr_t>(dst) | reinterpret_cast<uintptr_t>(src);
@@ -463,7 +463,7 @@ __device__ __noinline__ void copy_remainder(uint8_t* dst, uint8_t* src, int size
 }
 
 template <int ChunkSize, CachePolicy LP, CachePolicy SP, int Unroll>
-__device__ __noinline__ void copy_aligned_body(uint8_t* dst, uint8_t* src,
+__device__ __forceinline__ void copy_aligned_body(uint8_t* dst, uint8_t* src,
                                                   size_t size, int tid,
                                                   int stride) {
   uintptr_t dst_addr = reinterpret_cast<uintptr_t>(dst);
@@ -494,7 +494,7 @@ __device__ __noinline__ void copy_aligned_body(uint8_t* dst, uint8_t* src,
 }
 
 template <CachePolicy LP, CachePolicy SP, int Unroll>
-__device__ __noinline__ void copy_aligned_best_effort(void* dst, void* src,
+__device__ __forceinline__ void copy_aligned_best_effort(void* dst, void* src,
                                                          size_t size, int tid,
                                                          int stride) {
   auto* dst_bytes = static_cast<uint8_t*>(dst);
@@ -505,12 +505,6 @@ __device__ __noinline__ void copy_aligned_best_effort(void* dst, void* src,
 
   if ((align_diff & 15) == 0) {
     copy_aligned_body<16, LP, SP, Unroll>(dst_bytes, src_bytes, size, tid, stride);
-  } else if ((align_diff & 7) == 0) {
-    copy_aligned_body<8, LP, SP, Unroll>(dst_bytes, src_bytes, size, tid, stride);
-  } else if ((align_diff & 3) == 0) {
-    copy_aligned_body<4, LP, SP, Unroll>(dst_bytes, src_bytes, size, tid, stride);
-  } else if ((align_diff & 1) == 0) {
-    copy_aligned_body<2, LP, SP, Unroll>(dst_bytes, src_bytes, size, tid, stride);
   } else {
     copy_bulk<1, LP, SP, Unroll>(dst, src, static_cast<int>(size), tid, stride);
   }

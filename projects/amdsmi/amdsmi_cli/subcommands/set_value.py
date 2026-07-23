@@ -1630,53 +1630,45 @@ class SetValueCommands:
                     return
                 clk_tuple = amdsmi_interface.amdsmi_get_clock_info(args.gpu, amdsmi_clk_type)
 
-                # Only the bound relevant to the requested limit is required: a
-                # min-set is validated against max_clk, a max-set against
-                # min_clk. Guarding per limit type keeps the still-available
-                # bound settable when a clock only reports one of the two.
+                # A min-set is sanity-checked against max_clk and a max-set
+                # against min_clk. When the opposing bound is unavailable
+                # ("N/A"), skip only that comparison and still apply the
+                # requested limit so the cap stays settable.
                 if lim_type == "min":
-                    if clk_tuple["max_clk"] == "N/A":
-                        self.logger.store_output(
-                            args.gpu,
-                            "clk_limit",
-                            f"Unable to retrieve max clock limit for {args.clk_limit.clk_type} for limit comparison",
+                    if isinstance(clk_tuple["max_clk"], int):
+                        if val > clk_tuple["max_clk"]:
+                            self.logger.store_output(
+                                args.gpu,
+                                "clk_limit",
+                                f"Cannot set {args.clk_limit.clk_type} min value greater than max ({clk_tuple['max_clk']}MHz)",
+                            )
+                            self.logger.print_output()
+                            self.logger.clear_multiple_devices_output()
+                            return
+                    else:
+                        logging.debug(
+                            "max clock limit for %s unavailable; skipping min<=max validation",
+                            clk_type,
                         )
-                        self.logger.print_output()
-                        self.logger.clear_multiple_devices_output()
-                        return
-
-                    if val > clk_tuple["max_clk"]:
-                        self.logger.store_output(
-                            args.gpu,
-                            "clk_limit",
-                            f"Cannot set {args.clk_limit.clk_type} min value greater than max ({clk_tuple['max_clk']}MHz)",
-                        )
-                        self.logger.print_output()
-                        self.logger.clear_multiple_devices_output()
-                        return
 
                     if val == clk_tuple["min_clk"]:
                         val_changed = False  # Clock limit value did not changed
                 elif lim_type == "max":
-                    if clk_tuple["min_clk"] == "N/A":
-                        self.logger.store_output(
-                            args.gpu,
-                            "clk_limit",
-                            f"Unable to retrieve min clock limit for {args.clk_limit.clk_type} for limit comparison",
+                    if isinstance(clk_tuple["min_clk"], int):
+                        if val < clk_tuple["min_clk"]:
+                            self.logger.store_output(
+                                args.gpu,
+                                "clk_limit",
+                                f"Cannot set {args.clk_limit.clk_type} max value less than min ({clk_tuple['min_clk']}MHz)",
+                            )
+                            self.logger.print_output()
+                            self.logger.clear_multiple_devices_output()
+                            return
+                    else:
+                        logging.debug(
+                            "min clock limit for %s unavailable; skipping max>=min validation",
+                            clk_type,
                         )
-                        self.logger.print_output()
-                        self.logger.clear_multiple_devices_output()
-                        return
-
-                    if val < clk_tuple["min_clk"]:
-                        self.logger.store_output(
-                            args.gpu,
-                            "clk_limit",
-                            f"Cannot set {args.clk_limit.clk_type} max value less than min ({clk_tuple['min_clk']}MHz)",
-                        )
-                        self.logger.print_output()
-                        self.logger.clear_multiple_devices_output()
-                        return
                     # Snap max down to the largest selectable DPM level for
                     # clocks that only expose a discrete DPM table (mclk, fclk).
                     # The driver does not clamp caps that fall between those

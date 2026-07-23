@@ -31,6 +31,7 @@ cannot reach -- it only feeds back an already-aligned DPM value -- and the empty
 relies on.
 """
 
+import collections
 import importlib.util
 import os
 import sys
@@ -232,6 +233,169 @@ class TestSnapClkLimitToDpm(unittest.TestCase):
         mclk_hz = [900_000_000, 1100_000_000, 1200_000_000, 1300_000_000]
         self.assertEqual(self._snap(1250, mclk_hz), 1200)
         self.assertEqual(self._snap(1099, mclk_hz), 900)
+
+
+class _RecordingLogger:
+    """Minimal ``self.logger`` stub capturing ``store_output`` payloads."""
+
+    def __init__(self):
+        self.format = "human"
+        self.outputs = []
+
+    def store_output(self, device, key, value):
+        self.outputs.append((device, key, value))
+
+    def print_output(self, *args, **kwargs):
+        pass
+
+    def clear_multiple_devices_output(self):
+        pass
+
+    def store_multiple_device_output(self):
+        pass
+
+    def last_output(self, key):
+        for _device, stored_key, value in reversed(self.outputs):
+            if stored_key == key:
+                return value
+        return None
+
+
+class _StubHelpers:
+    """Minimal ``self.helpers`` stub for the GPU ``set`` path."""
+
+    def check_required_groups(self):
+        pass
+
+    def handle_gpus(self, args, logger, func):
+        # Single device: never recurse, echo the resolved handle back.
+        return (False, args.gpu)
+
+    def is_baremetal(self):
+        # False routes straight to the universal clk-limit block, skipping the
+        # baremetal-only dispatch this suite does not exercise.
+        return False
+
+    def get_gpu_id_from_device_handle(self, handle):
+        return 0
+
+
+_ClkLimit = collections.namedtuple("_ClkLimit", ["clk_type", "lim_type", "val"])
+
+
+class TestSetGpuClkLimitCallSite(unittest.TestCase):
+    """Call-site tests for the ``set_gpu`` clk-limit snap/validation branch.
+
+    Complements ``TestSnapClkLimitToDpm`` (snap helper in isolation) by driving
+    the real ``set_gpu`` dispatch with the C library stubbed, asserting the
+    CLI-only behaviors: sclk is never snapped, the snap-down annotation, and the
+    ``N/A`` opposing-bound skip that keeps the requested limit settable
+    (ROCM-25290 review F-1).
+    """
+
+    _SAVED_MODULE_NAMES = TestSnapClkLimitToDpm._SAVED_MODULE_NAMES
+
+    @classmethod
+    def setUpClass(cls):
+        if not SET_VALUE_PATH:
+            raise unittest.SkipTest("amd-smi CLI set_value.py not found (source or installed)")
+        cls._saved_modules = {name: sys.modules.get(name) for name in cls._SAVED_MODULE_NAMES}
+        cls.interface = _install_fake_amdsmi()
+        # Extra surface the set_gpu clk-limit branch touches beyond the snap
+        # helper: the clock-info entry point, the set entry point, the clk-type
+        # enum, and the BDF lookup used only to build error strings.
+        cls.interface.AmdSmiClkType = types.SimpleNamespace(GFX="GFX", MEM="MEM", DF="DF")
+        cls.interface.amdsmi_get_gpu_device_bdf = lambda _handle: "0000:00:00.0"
+        cls.interface.amdsmi_wrapper.AMDSMI_STATUS_NO_PERM = 4
+        cls.module = _load_set_value_module()
+
+    @classmethod
+    def tearDownClass(cls):
+        for name, saved in cls._saved_modules.items():
+            if saved is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = saved
+
+    def _run_clk_limit(self, clk_type, lim_type, val, min_clk, max_clk, dpm_hz=()):
+        # Wire per-case driver responses, then drive the real set_gpu dispatch.
+        self.interface.amdsmi_get_clock_info = lambda _h, _c: {
+            "min_clk": min_clk,
+            "max_clk": max_clk,
+        }
+        freq_info = {"frequency": list(dpm_hz)}
+        self.interface.amdsmi_get_clk_freq = lambda _h, _c: freq_info
+        set_calls = []
+        self.interface.amdsmi_set_gpu_clk_limit = (
+            lambda _h, ct, lt, v: set_calls.append((ct, lt, v))
+        )
+
+        logger = _RecordingLogger()
+        cmd = self.module.SetValueCommands()
+        cmd.logger = logger
+        cmd.helpers = _StubHelpers()
+        cmd.group_check_printed = True
+        cmd.device_handles = ["gpu0"]
+
+        args = types.SimpleNamespace(
+            gpu="gpu0",
+            power_cap=None,
+            process_isolation=None,
+            clk_limit=_ClkLimit(clk_type, lim_type, val),
+        )
+        cmd.set_gpu(args)
+        return set_calls, logger.last_output("clk_limit")
+
+    def test_sclk_max_is_never_snapped(self):
+        # sclk exposes a continuous range: an off-DPM request is applied exactly
+        # and carries no snap annotation.
+        set_calls, message = self._run_clk_limit(
+            "sclk", "max", 1234, min_clk=500, max_clk=2000, dpm_hz=(500_000_000, 2000_000_000)
+        )
+        self.assertEqual(set_calls, [("sclk", "max", 1234)])
+        self.assertNotIn("snapped", message)
+
+    def test_mclk_max_snaps_down_and_annotates(self):
+        # mclk exposes a discrete DPM table: 1250 snaps down to 1200 and the
+        # message reports both the request and the enforced level.
+        set_calls, message = self._run_clk_limit(
+            "mclk",
+            "max",
+            1250,
+            min_clk=900,
+            max_clk=1300,
+            dpm_hz=(900_000_000, 1100_000_000, 1200_000_000, 1300_000_000),
+        )
+        self.assertEqual(set_calls, [("mclk", "max", 1200)])
+        self.assertIn("1200MHz", message)
+        self.assertIn("requested 1250MHz", message)
+        self.assertIn("snapped down to nearest reachable DPM level", message)
+
+    def test_max_set_proceeds_when_min_clk_na(self):
+        # F-1: an unreadable min bound must not block a max-set; the requested
+        # (DPM-aligned) cap is still applied.
+        set_calls, message = self._run_clk_limit(
+            "mclk", "max", 1200, min_clk="N/A", max_clk=2000, dpm_hz=(1200_000_000,)
+        )
+        self.assertEqual(set_calls, [("mclk", "max", 1200)])
+        self.assertIn("Successfully changed", message)
+
+    def test_min_set_proceeds_when_max_clk_na(self):
+        # F-1 (symmetric): an unreadable max bound must not block a min-set.
+        set_calls, message = self._run_clk_limit(
+            "fclk", "min", 1500, min_clk=1000, max_clk="N/A"
+        )
+        self.assertEqual(set_calls, [("fclk", "min", 1500)])
+        self.assertIn("Successfully changed", message)
+
+    def test_max_below_min_is_rejected(self):
+        # The in-range validation still fires when the opposing bound is known:
+        # a max below the reported min is refused and never reaches the driver.
+        set_calls, message = self._run_clk_limit(
+            "mclk", "max", 500, min_clk=1000, max_clk=2000, dpm_hz=(1000_000_000, 2000_000_000)
+        )
+        self.assertEqual(set_calls, [])
+        self.assertIn("less than min", message)
 
 
 if __name__ == "__main__":

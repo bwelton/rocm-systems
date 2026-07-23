@@ -561,7 +561,7 @@ get_domain_help_map()
         { "rocm",
           { "ROCm API tracing options",
             { "--rocm", "-T", "--trace", "--hsa-interrupt", "--selected-regions",
-              "--use-amd-smi", "--gpus", "--ai-nics" } } },
+              "--pytorch-trace", "--use-amd-smi", "--gpus", "--ai-nics" } } },
         { "parallel",
           { "MPI, OpenMP, Kokkos, RCCL options",
             { "--parallel", "-I", "--include", "-E", "--exclude" } } },

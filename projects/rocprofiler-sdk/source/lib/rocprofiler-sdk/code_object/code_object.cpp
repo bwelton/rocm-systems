@@ -1274,7 +1274,7 @@ shutdown(hsa_executable_t executable)
     // owner. This additionally fences registration/publication, the reader's
     // drain, and the ready-task handoff, so no completion can run against symbol
     // metadata this unload is about to invalidate. No-op with signal-less off.
-    ::rocprofiler::kfd::signal_less_quiesce();
+    ::rocprofiler::kfd::signal_less_fence_completions();
     ::rocprofiler::hsa::queue_interposition::interposition_sync();
 
     constexpr auto CODE_OBJECT_KIND = ROCPROFILER_CALLBACK_TRACING_CODE_OBJECT;

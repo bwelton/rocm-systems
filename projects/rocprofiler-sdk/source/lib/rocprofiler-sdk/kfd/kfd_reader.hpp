@@ -28,7 +28,7 @@
 // watchdog), drains firmware records, pairs dispatch_start + eop, and deposits
 // paired timings into the ResultsMap. wptr != rptr is the sole drain authority;
 // poll wakes are only hints. Finalization uses nudge_reader() +
-// wait_for_reader_drain_barrier() so the poll timeout never delays teardown.
+// wait_for_reader_quiesce() so the poll timeout never delays teardown.
 //
 // Started lazily by the first establish_session() -- which is reached only from a
 // kernel-dispatch-tracing context arming, or from an intercepted dispatch -- so a
@@ -76,9 +76,13 @@ request_reader_slot_purge(uint32_t gpu_id, uint32_t doorbell_slot);
 void
 nudge_reader();
 
-// Block until a full drain cycle has completed, so records already held became
-// handoffs. Bounded: returns false on timeout rather than hanging finalization.
+// The two-stage fence wait (§2.1): Stage 1 waits drain_epoch to advance by 2
+// (advanced only when every session's overflow is drained), proving every record
+// present in the ring at the call was copied AND published into the pipe; Stage 2
+// polls pipe.empty(), proving every such batch was popped and fully processed.
+// Bounded by the deadline; returns false on timeout (the caller abandons) and an
+// immediate success when the reader never started.
 bool
-wait_for_reader_drain_barrier(uint64_t timeout_ns = 100'000'000);
+wait_for_reader_quiesce(uint64_t timeout_ns = 100'000'000);
 }  // namespace kfd
 }  // namespace rocprofiler

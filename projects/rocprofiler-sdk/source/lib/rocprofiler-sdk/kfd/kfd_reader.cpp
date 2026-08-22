@@ -196,7 +196,7 @@ struct reader_state
     // `stop` only asks it to wind down; the reader still publishes a final batch
     // afterwards, so the processor must key its exit off this instead.
     std::atomic<bool> reader_done = {false};
-    // Read by nudge_reader() (from wait_for_reader_drain_barrier, ~500 Hz) while
+    // Read by nudge_reader() (from wait_for_reader_quiesce, ~500 Hz) while
     // stop_reader() writes them; atomic so those overlap without a data race and a
     // nudge never writes into a recycled fd.
     std::atomic<int>  wake_fd = {-1};
@@ -838,6 +838,16 @@ processor_loop()
     }
 }
 
+// Reader-thread only (the overflow deques are reader-owned): true when no live
+// session still has copied-but-unpublished batches queued in its overflow (§2.1).
+bool
+all_live_overflow_empty(const reader_state& st)
+{
+    for(size_t i = 0, _n = st.session_count.load(std::memory_order_acquire); i < _n; ++i)
+        if(!st.sessions[i].overflow.empty()) return false;
+    return true;
+}
+
 // Bounded per-wake drain: copy every live session up to kMaxDrainPassesPerWake
 // times, stopping early once a pass copies nothing. The cap is what stops a
 // continuously advancing producer from livelocking the reader inside one wake;
@@ -851,7 +861,11 @@ drain_sessions_bounded(reader_state& st)
     {
         const uint64_t _copied = copy_records(st);
         seen += _copied;
-        st.drain_epoch.fetch_add(1, std::memory_order_release);
+        // §2.1 Stage 1: advance drain_epoch only when every live session's overflow
+        // is drained into the pipe, so the fence's +2 proves pre-request records
+        // were PUBLISHED into the pipe, not merely copied into an overflow deque.
+        if(all_live_overflow_empty(st))
+            st.drain_epoch.fetch_add(1, std::memory_order_release);
         if(_copied == 0) break;
     }
     for(size_t i = 0, _n = st.session_count.load(std::memory_order_acquire); i < _n; ++i)
@@ -935,10 +949,12 @@ reader_loop()
         if(rc < 0 && errno != EINTR)
         {
             // Nothing will drain the ring again, so publish that terminally: this is
-            // the same permanent-unavailable state setup failure uses.
+            // the same permanent-unavailable state setup failure uses. §3.7: do NOT
+            // clear any_session_ready here -- records may still be unread, and the
+            // fence keys success off `running` (liveness), never readiness, so this
+            // path must reach the deadline and abandon rather than falsely succeed.
             // kfd_dispatch_log_available() is deliberately left alone so queue destroy
             // still retires doorbell-map entries.
-            st.any_session_ready.store(false, std::memory_order_release);
             st.reader_unavailable.store(true, std::memory_order_release);
             ROCP_WARNING << fmt::format(
                 "KFD dispatch-log reader: poll failed (errno={}), reader exiting; dispatch-log is "
@@ -1230,39 +1246,60 @@ stop_kfd_reader()
 }
 
 bool
-wait_for_reader_drain_barrier(uint64_t timeout_ns)
+wait_for_reader_quiesce(uint64_t timeout_ns)
 {
     auto& st = state();
-    if(!st.running.load(std::memory_order_acquire) ||
-       !st.any_session_ready.load(std::memory_order_acquire))
-        return true;
+    // Liveness only (§2.1, §3.7): the reader never started -> no records exist and
+    // none will, so this is an immediate no-op success. NOT any_session_ready --
+    // the fatal poll path leaves records unread, and that case must reach the
+    // deadline and abandon, not falsely succeed.
+    if(!st.running.load(std::memory_order_acquire)) return true;
 
-    const uint64_t _start    = st.drain_epoch.load(std::memory_order_acquire);
     const uint64_t _deadline = common::timestamp_ns() + timeout_ns;
 
     // Nudge before waiting: with the 10 ms poll timeout the reader could otherwise
     // sit idle until it fires, delaying finalization by up to a full interval.
     nudge_reader();
 
-    // Two advances: the pass in flight when we asked may have already read past
-    // our records, so the second one is the first that is provably complete.
+    // STAGE 1 (reader): drain_epoch advances by 2 -- advanced only when every live
+    // session's overflow is empty (§2.1), so +2 proves every pre-request record was
+    // copied AND published into the pipe. Two advances: the pass in flight when we
+    // asked may have already read past our records, so the second is the first
+    // provably complete one.
+    const uint64_t _start = st.drain_epoch.load(std::memory_order_acquire);
     while(st.drain_epoch.load(std::memory_order_acquire) < _start + 2)
     {
-        // Re-check liveness, not just on entry: stop_reader() clears running only after
-        // joining the reader and processor, so a reader that stops mid-wait has already
-        // drained and would otherwise freeze drain_epoch until the deadline. Deliberately
-        // not any_session_ready: the fatal poll path clears that one before the final
-        // copy, so records may still be unread and the timeout is the honest answer.
+        // Re-check liveness, not just on entry: stop_reader() clears running only
+        // after joining the reader and processor, so a reader that stops mid-wait
+        // has already drained.
         if(!st.running.load(std::memory_order_acquire)) return true;
-
         if(common::timestamp_ns() >= _deadline)
         {
-            ROCP_WARNING << "KFD dispatch-log: timed out waiting for a reader drain barrier; "
-                            "continuing without it";
+            ROCP_WARNING << fmt::format(
+                "KFD dispatch-log fence: Stage 1 made no qualifying progress (drain_epoch delta "
+                "{}){}",
+                st.drain_epoch.load(std::memory_order_acquire) - _start,
+                st.reader_unavailable.load(std::memory_order_acquire) ? ", reader unavailable" : "");
             return false;
         }
-        // Keep nudging so each pass runs promptly rather than one per poll timeout.
         nudge_reader();
+        std::this_thread::sleep_for(std::chrono::microseconds{200});
+    }
+
+    // STAGE 2 (processor): poll pipe.empty() until true -- every batch published
+    // before the request has been popped and fully processed (§2.1 step 3). The
+    // pipe's acquire loads make this safe from this thread; the processor is not
+    // blocked on a wake, so nothing is nudged.
+    while(!st.pipe.empty())
+    {
+        if(!st.running.load(std::memory_order_acquire)) return true;
+        if(common::timestamp_ns() >= _deadline)
+        {
+            ROCP_WARNING << fmt::format(
+                "KFD dispatch-log fence: Stage 2 did not reach an empty pipe{}",
+                st.reader_unavailable.load(std::memory_order_acquire) ? ", reader unavailable" : "");
+            return false;
+        }
         std::this_thread::sleep_for(std::chrono::microseconds{200});
     }
     return true;

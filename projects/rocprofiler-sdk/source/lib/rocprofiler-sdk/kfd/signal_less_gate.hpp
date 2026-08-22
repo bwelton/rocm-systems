@@ -55,12 +55,14 @@ note_signal_less_losses();
 void
 signal_less_teardown();
 
-// Fences interceptor publication, reader drain, task handoff and task execution,
-// so a completion cannot run against a queue/context/code object the caller is
-// tearing down. Does not stop the reader. Must be called holding NO lock -- in
-// particular not a queue gate_lock, which it acquires, and not the hub lock.
+// The two-stage completion fence (§2.1): on return, every kernel-dispatch
+// completion whose firmware record had reached the ring before this call has been
+// emitted or accounted, and no completion task is still executing. Does not stop
+// the reader; on timeout it abandons signal-less process-wide (§2.2). Must be
+// called holding NO lock -- in particular not a queue gate_lock, which it
+// acquires, and not the hub lock.
 void
-signal_less_quiesce();
+signal_less_fence_completions();
 
 // Every stage of eligible-batch -> registered -> EOP proven -> handed off ->
 // finalized bumps a counter, so a break in the chain is visible without a

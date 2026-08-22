@@ -33,8 +33,11 @@
 
 #include <atomic>
 #include <cstdint>
+#include <deque>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <shared_mutex>
 #include <thread>
 #include <vector>
 
@@ -473,6 +476,118 @@ TEST(DispatchHub, concurrent_disable_drain_vs_register)
     // acquired m_mu after it is refused -- nothing survives un-drained.
     EXPECT_EQ(hub.pending_count(), 0u);
     reset_disable();
+}
+
+// §2.2 submission-gate model: a faithful stand-in for the production
+// hand_off_proven / flush_deferred_completions / abandon discipline, which cannot
+// be unit-tested directly (they need the task group and the reader). A submitter
+// takes the gate SHARED over its whole body -- the g_abandoned check, the (failed)
+// submit, and the deferred append -- while the abandoner takes it EXCLUSIVE to
+// latch g_abandoned, then flushes. The gate closes the check-then-append window:
+// no submitter can append after the abandoner flushed. The bare-atomic variant
+// (no gate) leaks -- which this test demonstrates -- so it is fails-without-fix.
+namespace
+{
+struct fence_model
+{
+    std::shared_mutex gate;
+    std::atomic<bool> abandoned{false};
+    std::mutex        mu;
+    std::deque<int>   deferred;
+    std::atomic<bool> flush_done{false};
+    std::atomic<int>  appended_after_flush{0};  // the leak the gate prevents
+    std::atomic<int>  dropped{0};
+
+    // Every call "fails to submit" and defers, so the race is always exercised.
+    // hold_us models a submitter descheduled between the abandon check and append.
+    void submit(int id, bool use_gate, int hold_us)
+    {
+        if(use_gate)
+        {
+            auto lk = std::shared_lock<std::shared_mutex>{gate};
+            if(abandoned.load(std::memory_order_acquire))
+            {
+                ++dropped;
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::microseconds{hold_us});
+            do_append(id);
+        }
+        else
+        {
+            if(abandoned.load(std::memory_order_acquire))
+            {
+                ++dropped;
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::microseconds{hold_us});
+            do_append(id);
+        }
+    }
+
+    void abandon_and_flush(bool use_gate)
+    {
+        if(use_gate)
+        {
+            auto lk = std::unique_lock<std::shared_mutex>{gate};
+            abandoned.store(true, std::memory_order_release);
+        }
+        else
+        {
+            abandoned.store(true, std::memory_order_release);
+        }
+        std::deque<int> taken;
+        {
+            auto lk = std::lock_guard<std::mutex>{mu};
+            taken.swap(deferred);
+        }
+        flush_done.store(true, std::memory_order_release);
+    }
+
+private:
+    void do_append(int id)
+    {
+        auto lk = std::lock_guard<std::mutex>{mu};
+        if(flush_done.load(std::memory_order_acquire)) ++appended_after_flush;
+        deferred.push_back(id);
+    }
+};
+
+int
+run_fence_race(bool use_gate)
+{
+    constexpr int kSubmitters = 64;
+    auto          m           = fence_model{};
+    auto          threads     = std::vector<std::thread>{};
+    threads.reserve(kSubmitters);
+    for(int i = 0; i < kSubmitters; ++i)
+        threads.emplace_back([&m, i, use_gate]() { m.submit(i, use_gate, /*hold_us=*/3000); });
+    // The abandoner runs while the submitters are mid-window (checked, sleeping).
+    std::this_thread::sleep_for(std::chrono::microseconds{500});
+    m.abandon_and_flush(use_gate);
+    for(auto& t : threads)
+        t.join();
+    // Under the gate this must be 0; every submitter is either flushed (its append
+    // preceded the exclusive) or dropped (it saw the latch). Any leftover in
+    // `deferred` is an append the flush missed -- a leaked completion.
+    return m.appended_after_flush.load() + static_cast<int>(m.deferred.size());
+}
+}  // namespace
+
+// The gate closes the abandon-vs-submit race: no completion is appended after the
+// abandoner flushed. Run under TSan for the shared/exclusive ordering.
+TEST(SubmitGate, abandon_never_races_a_submit)
+{
+    EXPECT_EQ(run_fence_race(/*use_gate=*/true), 0)
+        << "under the shared/exclusive gate, no submit lands after the abandon flush";
+}
+
+// Fails-without-fix: the bare-atomic variant (no gate) DOES let a submit land
+// after the flush -- the leak §2.2's gate exists to prevent.
+TEST(SubmitGate, bare_atomic_leaks_a_post_flush_submit)
+{
+    EXPECT_GT(run_fence_race(/*use_gate=*/false), 0)
+        << "without the gate a descheduled submitter appends after flush -- a leak";
 }
 
 // Live doorbell-owner registry (§3.9): injectivity and counts. Unchanged by

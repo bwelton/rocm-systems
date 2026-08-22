@@ -37,6 +37,7 @@
 #include <chrono>
 #include <functional>
 #include <mutex>
+#include <shared_mutex>
 #include <string>
 #include <thread>
 #include <utility>
@@ -123,6 +124,16 @@ registry_storage()
     return *_v;
 }
 
+// §2.2 submission gate. hand_off_proven and flush_deferred_completions take it
+// SHARED over their whole body; the fence's abandon path takes it EXCLUSIVE to
+// latch g_abandoned. The exclusive acquire waits out every in-flight submitter, so
+// none can submit or append to deferred() after the abandoner flushed and joined
+// -- the check-then-append window a bare atomic cannot close (TaskGroup::async
+// increments its task count AFTER the check). Constant-initialised, so no lazy
+// init hides behind them. Not on the per-record path.
+std::shared_mutex g_submit_gate;
+std::atomic<bool> g_abandoned{false};
+
 }  // namespace
 
 void
@@ -187,6 +198,15 @@ hand_off_proven(signal_less_hub_t::proven&& p)
 {
     if(g_child_stale.load(std::memory_order_acquire)) return;
 
+    // §2.2: the g_abandoned check, the submit, and the failed-submit deferred
+    // append are all inside ONE shared acquisition, so the abandoner's exclusive
+    // acquire cannot interleave. One read of g_abandoned: the latch is written only
+    // under the exclusive gate, so it cannot transition while this shared region is
+    // held. Once abandoned, drop -- the kernel completed (the EOP proved it), so
+    // correlation_id_finalize retires the id normally; only the record is lost.
+    auto _gate = std::shared_lock<std::shared_mutex>{g_submit_gate};
+    if(g_abandoned.load(std::memory_order_acquire)) return;
+
     if(submit_complete_signal_less_dispatch(p)) return;
 
     // Deliberately NOT finalized here: this is the processor thread, which must
@@ -201,13 +221,19 @@ flush_deferred_completions()
 {
     if(g_child_stale.load(std::memory_order_acquire)) return 0;
 
+    // §2.2: finalize_complete_signal_less_dispatch touches the metadata being
+    // invalidated, so the whole body is inside the same shared gate the abandoner
+    // waits out before latching.
+    auto _gate = std::shared_lock<std::shared_mutex>{g_submit_gate};
+
     auto _taken = std::vector<signal_less_hub_t::proven>{};
     {
         auto& _d = deferred();
         auto  lk = std::lock_guard<std::mutex>{_d.mu};
         _taken.swap(_d.held);
     }
-    // Outside the lock: the finalizer runs client callbacks.
+    // Outside the deferred() lock (still under the shared gate): the finalizer runs
+    // client callbacks.
     for(auto& _p : _taken)
         finalize_complete_signal_less_dispatch(std::move(_p));
     return _taken.size();
@@ -331,9 +357,12 @@ signal_less_teardown()
     signal_less_hub().set_mode(session_mode::stopping);
     drain_signal_less_interceptor();
     // Safe only here: steps 1-2 closed the set of records the reader still has to
-    // drain, so this waits for a finite amount of work rather than a moving
-    // target. Bounded, and a no-op when the reader never started.
-    wait_for_reader_drain_barrier();
+    // drain, so this two-stage wait (drain_epoch then pipe.empty) covers a finite
+    // amount of work rather than a moving target. Bounded, and a no-op when the
+    // reader never started. On timeout teardown still proceeds: stop_kfd_reader()
+    // below is stronger than the fence's abandon, and drain_for_teardown() ledgers
+    // whatever is left (§2.3).
+    wait_for_reader_quiesce();
     stop_kfd_reader();
     const size_t _flushed = flush_deferred_completions();
 
@@ -369,18 +398,41 @@ signal_less_teardown()
 }
 
 void
-signal_less_quiesce()
+signal_less_fence_completions()
 {
     if(g_child_stale.load(std::memory_order_acquire)) return;
     if(!signal_less_feature_enabled()) return;
-    // (a) no registration/publication is mid-flight...
+    // (a) no registration/publication is mid-flight.
     drain_signal_less_interceptor();
-    // (b) ...the reader has completed a full drain, so every record it already had
-    // has been turned into a handoff...
-    wait_for_reader_drain_barrier();
-    // (c) ...nothing is deferred waiting to be finalized...
+    // (b) the two-stage wait: every record present in the ring at this call has
+    // been copied+published (Stage 1) and popped+processed (Stage 2), so every
+    // completion whose firmware record had reached the ring is emitted or deferred.
+    const bool _quiesced = wait_for_reader_quiesce();
+    if(!_quiesced)
+    {
+        // §2.2 abandon-on-timeout: latch g_abandoned under the EXCLUSIVE gate, which
+        // waits out every in-flight submitter, so none can submit or defer after
+        // this. Then leak+ledger the still-PENDING hub entries (a proven already in
+        // flight is dropped by hand_off_proven; its id retires normally since the
+        // kernel completed). A dead/backlogged reader means those records will never
+        // pair, and lifetime safety outranks their coverage.
+        {
+            auto _g = std::unique_lock<std::shared_mutex>{g_submit_gate};
+            g_abandoned.store(true, std::memory_order_release);
+        }
+        auto _loss = signal_less_hub().drain_for_teardown();
+        if(_loss.second.dispatches > 0) note_signal_less_losses();
+        ROCP_WARNING << fmt::format(
+            "KFD dispatch-log fence: reader did not quiesce within the budget; signal-less "
+            "abandoned process-wide, {} outstanding dispatch(es) across {} correlation id(s) "
+            "ledgered.",
+            _loss.second.dispatches,
+            _loss.second.correlation_ids);
+    }
+    // (c) nothing is left deferred waiting to be finalized, and (d) every submitted
+    // completion has finished executing -- both before returning, because closing
+    // the gate stops further submissions but not already-queued ones.
     flush_deferred_completions();
-    // (d) ...and every submitted completion has finished executing.
     join_signal_less_tasks();
 }
 }  // namespace kfd

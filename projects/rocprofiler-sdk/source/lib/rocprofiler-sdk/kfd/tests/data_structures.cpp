@@ -52,32 +52,6 @@ TEST(correlation_key, equality_hash_and_per_gpu_scoping)
     EXPECT_NE(a, (correlation_key{8, 100, 0})) << "different slot";
     EXPECT_NE(a, (correlation_key{7, 101, 0})) << "different dispatch index";
 }
-// KFD-result-vs-HSA-fallback decision in get_dispatch_time; a converted end may
-// land within kKfdFutureSlackNs past now, beyond that is rejected.
-TEST(kfd_time_is_sane, dispatch_window_and_conversion_slack)
-{
-    constexpr uint64_t now = 1'000'000'000;
-    struct row
-    {
-        uint64_t    start, end, enqueue, now;
-        bool        expect;
-        const char* label;
-    };
-    const row rows[] = {
-        {150, 250, 100, 300, true, "inside window"},
-        {100, 300, 100, 300, true, "exactly on both bounds"},
-        {now - 5'000'000, now + 2'700'000, 0, now, true, "observed skew past now"},
-        {0, now + kKfdFutureSlackNs, 0, now, true, "exactly the slack bound"},
-        {0, now + kKfdFutureSlackNs + 1, 0, now, false, "one past slack bound"},
-        {0, now + 5'000'000'000, 0, now, false, "5s out"},
-        {99, 250, 100, 300, false, "starts before enqueue"},
-        {150, 301 + kKfdFutureSlackNs, 100, 300, false, "ends beyond now + slack"},
-        {250, 150, 100, 300, false, "inverted interval"},
-        {150, 150, 100, 300, false, "zero-length interval"},
-    };
-    for(const auto& tc : rows)
-        EXPECT_EQ(kfd_time_is_sane(tc.start, tc.end, tc.enqueue, tc.now), tc.expect) << tc.label;
-}
 // Time-as-generation window bookkeeping: open/resolve/close, INV-W's max, the
 // overlap verdict, first_owner, the disable latch, and the page-slot helpers
 // (§5.2, T-U2).

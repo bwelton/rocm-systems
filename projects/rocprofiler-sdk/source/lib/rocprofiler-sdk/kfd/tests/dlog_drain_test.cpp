@@ -143,6 +143,27 @@ struct env
     uint64_t drain() { return run_drain(ring, st, rec); }
 };
 
+// An OutT that advances the shared volatile wptr[region] once a chosen number of
+// records have been emplaced -- modelling a producer that laps the reader DURING
+// the copy loop, so the post-copy w2 reload (§3.1(a)) exceeds the w that was
+// loaded once at the top. Supports the size()/operator[] the back-patch needs.
+struct advancing_out
+{
+    std::vector<copied_record> recs;
+    volatile uint64_t*         wptr          = nullptr;
+    uint32_t                   region        = 0;
+    size_t                     advance_after = SIZE_MAX;  // bump wptr after this many emplaces
+    uint64_t                   advance_to    = 0;
+    void                       emplace_back(const copied_record& r)
+    {
+        recs.emplace_back(r);
+        if(recs.size() == advance_after && wptr != nullptr)
+            __atomic_store_n(&wptr[region], advance_to, __ATOMIC_RELEASE);
+    }
+    size_t         size() const { return recs.size(); }
+    copied_record& operator[](size_t i) { return recs[i]; }
+};
+
 // One GPU's ring + cursors + copied batch, primed to origin; copy() refills the batch.
 struct gpu_ring
 {
@@ -302,13 +323,14 @@ TEST(dlog_drain, invalid_geometry_rejected)
     EXPECT_TRUE(rec.pairs.empty());
 }
 
-// Deep overrun: drain resumes at w-region_slots+1, drains the live tail, syncs rptr.
+// Deep overrun: drain resumes at w-region_slots (§3.1(c), not +1), drains the
+// live tail, syncs rptr.
 TEST(dlog_drain, overrun_recovery)
 {
     const uint32_t db = 4100;
     env            e;
-    // Recovery point = w - region_slots + 1 = 10000 - 2048 + 1 = 7953; place a
-    // valid pair in the still-live tail window.
+    // Recovery point = w - region_slots = 10000 - 2048 = 7952; place a valid pair
+    // in the still-live tail window (well past the untrusted boundary at 7952).
     e.ring.put(0, 9990, kRecStart, 42, db, 111);
     e.ring.put(0, 9991, kRecEop, 42, db, 222);
     e.ring.wptr[0] = 10000;
@@ -318,8 +340,9 @@ TEST(dlog_drain, overrun_recovery)
     EXPECT_EQ(e.rec.pairs[std::make_pair(db, 42u)].first, 111u);
 }
 
-// Overrun detection (U5/U6/U7): lap is w-rptr >= region_slots (not >), since the
-// next write target is then the slot at rptr. Detection only; pairing unchanged.
+// Overrun detection (§3.1(c)): a lap is w-rptr > region_slots, STRICTLY -- exactly
+// full is not an overrun. §3.1(a): at/over full the oldest copied index aliases
+// the producer's next write target, so it is untrusted and its START is dropped.
 TEST(dlog_drain, overrun_detection_boundaries)
 {
     struct row
@@ -330,13 +353,20 @@ TEST(dlog_drain, overrun_detection_boundaries)
         uint64_t    exp_pairs;
         uint64_t    exp_overruns;
         uint64_t    exp_lost;
+        uint64_t    exp_untrusted;
         uint64_t    exp_rptr;
     };
     // A live start/eop pair sits at slots 0,1 of a single region.
     const row rows[] = {
-        {"one_below_full_is_safe", 8, 7, 1, 0, 0, 7},
-        {"exactly_full_is_overrun", 8, 8, 1, 1, 1, 8},
-        {"deep_lap_detected", 2048, 10000, 1, 1, 10000u - 2048u + 1u, 10000},
+        {"one_below_full_is_safe", 8, 7, 1, 0, 0, 0, 7},
+        // exactly-full: not an overrun (dist == slots), but idx 0 (the START) is
+        // untrusted and dropped -> its EOP is unmatched, so no pair.
+        {"exactly_full_not_overrun_boundary_untrusted", 8, 8, 0, 0, 0, 1, 8},
+        // deep lap: overrun at dist > slots; lost = dist - slots (no +1). The pair
+        // at physical slots 0,1 is re-read via wrapped indices 8192,8193 (both past
+        // the untrusted boundary 7952, so trusted) and still pairs; only the oldest
+        // copied index (w-slots = 7952) is untrusted.
+        {"deep_lap_detected", 2048, 10000, 1, 1, 10000u - 2048u, 1, 10000},
     };
     const uint32_t db = 4100;
     for(const auto& tc : rows)
@@ -348,11 +378,13 @@ TEST(dlog_drain, overrun_detection_boundaries)
         EXPECT_EQ(e.drain(), tc.exp_pairs) << tc.label;
         EXPECT_EQ(e.st.cursors.overruns, tc.exp_overruns) << tc.label;
         EXPECT_EQ(e.st.cursors.lost_records, tc.exp_lost) << tc.label;
+        EXPECT_EQ(e.st.cursors.untrusted_records, tc.exp_untrusted) << tc.label;
         EXPECT_EQ(e.ring.rptr[0], tc.exp_rptr) << tc.label;
     }
 }
 
-// A lap during a copy is caught on the NEXT pass: the copier reads wptr once.
+// A lap during a copy is caught on the NEXT pass: the copier reads wptr once (w),
+// so the following drain observes the overrun.
 TEST(dlog_drain, lap_after_the_copy_is_caught_on_the_following_drain)
 {
     const uint32_t db = 4100;
@@ -362,12 +394,46 @@ TEST(dlog_drain, lap_after_the_copy_is_caught_on_the_following_drain)
     e.ring.wptr[0] = 4;
     EXPECT_EQ(e.drain(), 1u);
     EXPECT_EQ(e.st.cursors.overruns, 0u);
-    EXPECT_TRUE(e.rec.all_loss_free);
+    EXPECT_EQ(e.st.cursors.untrusted_records, 0u);
     e.ring.wptr[0] = 4 + 9;  // producer now laps past the ring
     e.rec          = recorder{};
     e.drain();
     EXPECT_EQ(e.st.cursors.overruns, 1u);
-    EXPECT_FALSE(e.rec.all_loss_free);
+    EXPECT_GT(e.st.cursors.untrusted_records, 0u);
+}
+
+// §3.1(a) / T3: a producer advancing DURING the copy makes the post-copy w2 reload
+// mark the aliased records untrusted -- the mid-copy verdict race a single w load
+// missed. Here w is captured at 4 (dist 4, no lap), but the producer laps to 11
+// mid-copy, so every copied index aliases its write frontier and is untrusted.
+TEST(dlog_drain, mid_copy_advance_marks_records_untrusted)
+{
+    fake_ring    ring(1, 8);
+    ring_cursors cur;
+    {
+        std::vector<copied_record> prime;
+        copy_pipes(ring.records.data(), 1, 8, ring.wptr.data(), ring.rptr.data(), cur, prime);
+    }
+    ring.put(0, 0, kRecStart, 1, 4100, 10);
+    ring.put(0, 1, kRecEop, 1, 4100, 20);
+    ring.wptr[0] = 4;  // w captured = 4 -> copy [0,4), dist 4 <= slots -> no overrun
+    advancing_out out;
+    out.wptr          = ring.wptr.data();
+    out.region        = 0;
+    out.advance_after = 2;   // after 2 emplaces, the producer laps
+    out.advance_to    = 11;  // w2 = 11 -> untrusted_upto = 3 -> idx 0..3 untrusted
+    const uint64_t copied =
+        copy_pipes(ring.records.data(), 1, 8, ring.wptr.data(), ring.rptr.data(), cur, out);
+    EXPECT_EQ(copied, 4u);
+    EXPECT_EQ(cur.overruns, 0u) << "the single w load saw no lap";
+    EXPECT_EQ(cur.untrusted_records, 4u) << "but the reload caught all four as torn";
+    for(size_t i = 0; i < out.recs.size(); ++i)
+        EXPECT_FALSE(out.recs[i].loss_free);
+    // the torn START(id1) is dropped, so no pair emerges.
+    pair_state pairing;
+    recorder   rec;
+    EXPECT_EQ(pair_records(out.recs.data(), out.recs.size(), pairing, 1000, rec.on_record()), 0u);
+    EXPECT_TRUE(rec.pairs.empty());
 }
 
 // Stream reset zeroes firmware wptr[] but not rptr[]: copy_pipes() must snap rptr
@@ -505,48 +571,51 @@ TEST(dlog_ring_size, snap_boundaries)
 TEST(dlog_drain, loss_free_verdict)
 {
     const uint32_t db = 4100;
-    // A normal drain reports every record as loss-free.
+    // A normal drain, well below full, reports every record trusted.
     {
         env e(1, 8);
         e.ring.put(0, 0, kRecStart, 1, db, 10);
         e.ring.put(0, 1, kRecEop, 1, db, 20);
         e.ring.put(0, 2, kRecEop, 2, db, 30);  // shape ii: no start
-        e.ring.wptr[0] = 3;
+        e.ring.wptr[0] = 3;                    // w2 = 3 < slots -> nothing untrusted
         EXPECT_EQ(e.drain(), 1u);
         EXPECT_EQ(e.rec.records, 2u);
         EXPECT_TRUE(e.rec.all_loss_free);
         EXPECT_EQ(e.rec.pairs.size(), 1u);
         EXPECT_EQ(e.rec.eops_without_start.size(), 1u);
         EXPECT_EQ(e.st.cursors.overruns, 0u);
+        EXPECT_EQ(e.st.cursors.untrusted_records, 0u);
     }
-    // A pre-scan overrun (the `>=` boundary) marks the region's records not loss-free.
+    // Exactly-full: NOT an overrun (§3.1(c)), but the oldest copied index aliases
+    // the producer's next write target, so it is untrusted (§3.1(a)) and dropped.
     {
         env e(1, 8);
         e.ring.put(0, 0, kRecStart, 1, 4100, 10);
         e.ring.put(0, 1, kRecEop, 1, 4100, 20);
-        e.ring.wptr[0] = 8;  // == region_slots: the definitive overrun boundary
+        e.ring.wptr[0] = 8;  // == region_slots
         e.drain();
-        EXPECT_EQ(e.st.cursors.overruns, 1u);
-        EXPECT_GT(e.rec.records, 0u);
-        EXPECT_FALSE(e.rec.all_loss_free);
+        EXPECT_EQ(e.st.cursors.overruns, 0u) << "exactly-full is not an overrun";
+        EXPECT_EQ(e.st.cursors.lost_records, 0u);
+        EXPECT_EQ(e.st.cursors.untrusted_records, 1u);
+        EXPECT_TRUE(e.rec.pairs.empty()) << "the torn START is dropped";
+        EXPECT_EQ(e.rec.eops_without_start.size(), 1u) << "its EOP arrives start-unknown";
     }
 }
 
-// The loss verdict travels WITH each copied record into later pairing.
-TEST(dlog_drain, the_loss_verdict_travels_with_the_copied_records)
+// §3.1(a): the loss verdict is PER RECORD (the w2 back-patch), not region-wide --
+// only the indices the producer's next write target aliases are untrusted.
+TEST(dlog_drain, untrusted_verdict_is_per_record_not_region_wide)
 {
     gpu_ring g(8);
-    g.ring.put(0, 0, kRecStart, 1, 4100, 10);
-    g.ring.put(0, 1, kRecEop, 1, 4100, 20);
-    g.ring.wptr[0] = 8;  // == region_slots: lapped
-    EXPECT_GT(g.copy(), 0u);
-    EXPECT_EQ(g.cur.overruns, 1u);
-    for(const auto& r : g.batch)
-        EXPECT_FALSE(r.loss_free) << "a lapped region's records must be marked";
-    pair_state pairing;
-    recorder   rec;
-    pair_records(g.batch.data(), g.batch.size(), pairing, 1000, rec.on_record());
-    EXPECT_FALSE(rec.all_loss_free);
+    for(uint32_t i = 0; i < 8; ++i)
+        g.ring.put(0, i, kRecStart, i + 1, 4100, 10 + i);
+    g.ring.wptr[0] = 8;  // exactly full: only idx 0 aliases the next write target
+    EXPECT_EQ(g.copy(), 8u);
+    EXPECT_EQ(g.cur.overruns, 0u) << "exactly-full is not a lap";
+    EXPECT_EQ(g.cur.untrusted_records, 1u);
+    EXPECT_FALSE(g.batch[0].loss_free) << "boundary record untrusted";
+    for(size_t i = 1; i < g.batch.size(); ++i)
+        EXPECT_TRUE(g.batch[i].loss_free) << "non-boundary records trusted (not region-wide)";
 }
 
 // The copier advances rptr for every region copied, freeing space before pairing runs.

@@ -68,22 +68,20 @@ struct correlation_key
     bool operator!=(const correlation_key& rhs) const { return !(*this == rhs); }
 };
 
-// How far past a CPU timestamp a converted firmware end may legitimately land.
-// Tick-to-system-domain conversion re-syncs periodically, so a just-completed
-// dispatch's converted end measures 2.0-2.7 ms AFTER a `now` sampled right
-// behind it on gfx1201; a hard `end <= now` would discard every valid record.
-// 100 ms keeps margin over that while still catching stale/lapped records,
-// which are seconds out. The correlation key does the real discrimination.
+// How far past a CPU timestamp a converted firmware end may legitimately land, in
+// the CLOCK_MONOTONIC SYSTEM domain (common::timestamp_ns(), the domain
+// hsa_amd_profiling_convert_tick_to_system_domain targets) -- NOT the GPU tick
+// domain the owner windows compare in, which is raw-tick-only and immune to
+// resync (§1.2). Tick-to-system-domain conversion re-syncs periodically, so a
+// just-completed dispatch's converted end measures 2.0-2.7 ms AFTER a `now`
+// sampled right behind it on gfx1201; a hard `end <= now` would discard every
+// valid record. 100 ms keeps margin over that. Used by the after_now flag in the
+// finalizer; the harder raw-terminal bounds are kMaxStaleNs/kMaxFutureNs (§3.10).
 constexpr uint64_t kKfdFutureSlackNs = 100'000'000;  // 100 ms
 
-// Usable means a positive interval starting no earlier than the dispatch's own
-// enqueue and ending no later than now plus the conversion slack above.
-inline bool
-kfd_time_is_sane(uint64_t start_ns, uint64_t end_ns, uint64_t enqueue_ts, uint64_t now_ns)
-{
-    // now_ns is a boot-relative nanosecond count, so the addition cannot overflow.
-    return start_ns < end_ns && start_ns >= enqueue_ts && end_ns <= now_ns + kKfdFutureSlackNs;
-}
+// kfd_time_is_sane is deleted (§3.10): its role -- "is this interval usable" -- is
+// now the finalizer's own unconditional postcondition (result_ready requires
+// enqueue <= start < end <= now), at a tighter bound than this helper's slack.
 
 struct correlation_key_hash
 {

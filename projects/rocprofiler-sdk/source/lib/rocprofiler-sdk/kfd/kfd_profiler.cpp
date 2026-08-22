@@ -25,6 +25,7 @@
 #include "lib/common/logging.hpp"
 #include "lib/common/static_object.hpp"
 #include "lib/rocprofiler-sdk/kfd/kfd_reader.hpp"
+#include "lib/rocprofiler-sdk/kfd/signal_less_gate.hpp"
 
 // NOTE: this vendored header carries the *active* (profiler ABI v6, stream ABI
 // v3) dispatch-log UAPI: AMDKFD_IOC_PROFILER at 0x28 with the single OPEN_STREAM
@@ -80,6 +81,15 @@ state()
 {
     static auto*& _v = common::static_object<profiler_state>::construct();
     return *_v;
+}
+
+// §3.6(a): a non-constructing peek. With the feature off, the SDK must construct
+// no profiler_state at all -- so the query/no-op entry points, and the atfork
+// child handler (which must not construct), go through this instead of state().
+profiler_state*
+state_or_null()
+{
+    return common::static_object<profiler_state>::get();
 }
 
 constexpr const char* kTopologyNodesPath = "/sys/class/kfd/kfd/topology/nodes";
@@ -184,6 +194,14 @@ init_kfd_profiler()
                              st.abi_version,
                              st.supported_gpu_ids.size());
 
+    // §3.6(b): a tool that starts its kernel-dispatch context in tool_init calls
+    // start_context BEFORE HSA loads, so the arm there is a guaranteed no-op and
+    // the ring is armed only lazily on the first dispatch -- losing the earliest
+    // ones. This runs at HSA-table install, gated by the feature and reached only
+    // because a kernel-dispatch context enabled interception, so arm now that
+    // probe_ok is set. Idempotent (establish_session early-outs).
+    if(signal_less_feature_enabled()) arm_dispatch_log_sessions();
+
     // Neither the reader thread nor the ring is created here: installing the HSA
     // table says nothing about whether anyone wants kernel traces, and the SDK
     // must create no internal thread when no tool consumes them. Both happen on
@@ -197,30 +215,39 @@ shutdown_kfd_profiler()
     // Stop the reader thread before tearing down the KFD session/state.
     stop_kfd_reader();
 
-    auto& st       = state();
-    st.available   = false;
-    st.probe_ok    = false;
-    st.abi_version = 0;
+    // §3.6(a): no-op on a state this process never constructed.
+    if(auto* st = state_or_null())
+    {
+        st->available   = false;
+        st->probe_ok    = false;
+        st->abi_version = 0;
+    }
 }
 
 void
 disable_kfd_dispatch_log()
 {
-    // Reached from the atfork child handler, so it must not construct state.
-    state().available = false;
-    state().probe_ok  = false;
+    // Reached from the atfork child handler, so it MUST NOT construct state
+    // (§3.6(a)): peek, and no-op if this process never created a profiler.
+    if(auto* st = state_or_null())
+    {
+        st->available = false;
+        st->probe_ok  = false;
+    }
 }
 
 bool
 kfd_dispatch_log_available()
 {
-    return state().available;
+    auto* st = state_or_null();
+    return st != nullptr && st->available.load();
 }
 
 bool
 kfd_dispatch_log_supported()
 {
-    return state().probe_ok;
+    auto* st = state_or_null();
+    return st != nullptr && st->probe_ok.load();
 }
 
 void
@@ -232,6 +259,11 @@ note_kfd_reader_started()
 void
 arm_dispatch_log_sessions()
 {
+    // §3.6(c): the fourth lock-first site (establish_session takes setup_mu with no
+    // child-stale test on the way). One choke point: gate the callee here so a
+    // forked child never arms an inherited reader.
+    if(signal_less_child_stale()) return;
+
     auto& st = state();
     if(!st.probe_ok) return;
 

@@ -254,8 +254,9 @@ purge_requests()
     return *_v;
 }
 
-// gpu_id -> (overruns, overflow_peak) last reported, so an unchanged pair stays quiet.
-using overrun_report_map = std::unordered_map<uint32_t, std::pair<uint64_t, uint64_t>>;
+// gpu_id -> (overruns, untrusted_records, overflow_peak) last reported, so an
+// unchanged tuple stays quiet.
+using overrun_report_map = std::unordered_map<uint32_t, std::array<uint64_t, 3>>;
 
 overrun_report_map&
 overrun_reported()
@@ -555,20 +556,25 @@ process_batch(processor_state& proc, const record_batch& batch)
     const uint32_t _gpu     = batch.gpu_id;
     auto&          _pairing = proc.for_gpu(_gpu);
 
+    // §3.11(ii): evict stale retained STARTs BEFORE pairing, watermarked by THIS
+    // batch's own copy time (never the wall clock -- §3.11(i)), throttled per GPU.
+    // Ordering it ahead of pairing keeps a START the watermark has condemned from
+    // binding this batch's recycled EOP first; watermarking by batch.now_ns means a
+    // backlogged processor ages nothing. starts_evicted is an R1 source counter.
+    if(batch.now_ns - _pairing.last_evict_ns >= kProcessorEvictIntervalNs)
+    {
+        _pairing.starts_evicted += _pairing.evict_stale(batch.now_ns, kStartMaxAgeNs);
+        _pairing.last_evict_ns = batch.now_ns;
+    }
+
     return pair_records(
         batch.records.data(),
         batch.records.size(),
         _pairing,
         batch.now_ns,
         [_gpu](const drained_record& rec) {
-            // A torn record's doorbell_off/dispatch_id/tick are all suspect, so it
-            // must never resolve a window (§3.1(b)); drop it here, which is what
-            // the deleted drain_loss_free hub parameter used to refuse.
-            if(!rec.loss_free)
-            {
-                note_signal_less(signal_less_counter::eop_unmatched);
-                return;
-            }
+            // Torn records were dropped at the top of pair_records (§3.1(b)), so
+            // every record here is trusted; no drain_loss_free gate remains.
             // gpu_id stamped from the ring this record came from: a record can only
             // ever match a dispatch enqueued on the same GPU (§0.2). No generation.
             auto key =
@@ -602,17 +608,21 @@ report_overrun(uint32_t gpu_id, const ring_cursors& c, uint64_t overflow_peak)
     // about another's. .first tracks laps, .second tracks the backlog peak.
     auto& _prev = overrun_reported()[gpu_id];
 
-    if(c.overruns > 0 && c.overruns != _prev.first)
+    // An untrusted record is dropped downstream, so it is real coverage loss even
+    // when nothing was lapped (exactly-full, overruns==0) -- report it too (§3.1(a)).
+    if((c.overruns > 0 || c.untrusted_records > 0) &&
+       (c.overruns != _prev[0] || c.untrusted_records != _prev[1]))
         ROCP_WARNING << fmt::format(
             "KFD dispatch-log (gpu_id={}): ring overrun -- {} lap(s) so far, at least {} "
-            "record(s) lost. Those dispatches have no dispatch-log timestamps; everything else is "
-            "unaffected and collection continues. Raise the ring with "
-            "ROCPROFILER_KFD_DISPATCH_LOG_SIZE_KB if this repeats.",
+            "record(s) lost, {} record(s) untrusted (dropped). Those dispatches have no "
+            "dispatch-log timestamps; everything else is unaffected and collection continues. "
+            "Raise the ring with ROCPROFILER_KFD_DISPATCH_LOG_SIZE_KB if this repeats.",
             gpu_id,
             c.overruns,
-            c.lost_records);
+            c.lost_records,
+            c.untrusted_records);
 
-    if(overflow_peak > 0 && overflow_peak != _prev.second)
+    if(overflow_peak > 0 && overflow_peak != _prev[2])
         ROCP_INFO << fmt::format(
             "KFD dispatch-log (gpu_id={}): processor backlog peaked at {} batch(es); the "
             "processor briefly fell behind. No records are lost -- backlogged batches are "
@@ -620,7 +630,7 @@ report_overrun(uint32_t gpu_id, const ring_cursors& c, uint64_t overflow_peak)
             gpu_id,
             overflow_peak);
 
-    _prev = {c.overruns, overflow_peak};
+    _prev = {c.overruns, c.untrusted_records, overflow_peak};
 }
 
 // KFD_DLOG_STREAM_OP_STATUS is DIAGNOSTICS ONLY: the kernel's counters are logged
@@ -742,8 +752,7 @@ processor_loop()
     auto& st   = state();
     auto  proc = processor_state{};
 
-    uint64_t last_evict_ns = common::timestamp_ns();
-    uint64_t last_gc_ns     = common::timestamp_ns();
+    uint64_t last_gc_ns = common::timestamp_ns();
 
     while(true)
     {
@@ -797,14 +806,8 @@ processor_loop()
                     _it->second.erase_slot(_req.second, kDoorbellSlotsPerPage);
             }
         }
-
-        const uint64_t _now = common::timestamp_ns();
-        if(_now - last_evict_ns >= kProcessorEvictIntervalNs)
-        {
-            for(auto& _itr : proc.by_gpu)
-                _itr.second.evict_stale(_now, kStartMaxAgeNs);
-            last_evict_ns = _now;
-        }
+        // Eviction is now stream-driven, at the top of process_batch, watermarked
+        // by each batch's own copy time (§3.11): no wall-clock timer here.
     }
 
     // Drain whatever the reader published on its way out.
@@ -822,12 +825,15 @@ processor_loop()
         ROCP_WARNING << fmt::format(
             "KFD dispatch-log pairing census (gpu_id={}): {} START record(s) drained, {} EOP "
             "record(s) drained, {} EOP(s) unmatched, {} START(s) overwritten on a live key, {} "
-            "START(s) still retained at exit",
+            "ambiguous EOP(s) dropped, {} START(s) evicted stale, {} START(s) still retained at "
+            "exit",
             _gpu_itr.first,
             _p.starts_seen,
             _p.eops_seen,
             _p.unmatched_eops,
             _p.starts_overwritten,
+            _p.ambiguous_pairs,
+            _p.starts_evicted,
             _p.pending_starts.size());
     }
 }
@@ -1089,21 +1095,25 @@ reader_loop()
 
     // Silent unless signal-less is active, so the default path logs exactly what
     // it did before. The chain itself is summarised once, by teardown.
-    uint64_t _ring_overruns = 0;
-    uint64_t _ring_lost     = 0;
+    uint64_t _ring_overruns  = 0;
+    uint64_t _ring_lost      = 0;
+    uint64_t _ring_untrusted = 0;
     for(size_t i = 0, _n = st.session_count.load(std::memory_order_acquire); i < _n; ++i)
     {
         _ring_overruns += st.sessions[i].cursors.overruns;
         _ring_lost += st.sessions[i].cursors.lost_records;
+        _ring_untrusted += st.sessions[i].cursors.untrusted_records;
     }
 
-    ROCP_WARNING_IF(signal_less_feature_enabled() && (_ring_overruns > 0 || _ring_lost > 0))
+    ROCP_WARNING_IF(signal_less_feature_enabled() &&
+                    (_ring_overruns > 0 || _ring_lost > 0 || _ring_untrusted > 0))
         << fmt::format(
-               "KFD dispatch-log ring: {} lap(s), {} record(s) lost to laps, processor backlog "
-               "peaked at {} batch(es) -- a lost record is a lost START, which shows up as a "
-               "start-unknown no-timing",
+               "KFD dispatch-log ring: {} lap(s), {} record(s) lost to laps, {} record(s) "
+               "untrusted (dropped), processor backlog peaked at {} batch(es) -- a lost or "
+               "untrusted record is a lost START, which shows up as a start-unknown no-timing",
                _ring_overruns,
                _ring_lost,
+               _ring_untrusted,
                st.overflow_peak.load(std::memory_order_relaxed));
 }
 }  // namespace

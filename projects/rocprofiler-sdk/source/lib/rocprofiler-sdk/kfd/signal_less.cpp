@@ -30,6 +30,8 @@
 
 #include <fmt/core.h>
 
+#include <pthread.h>
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -58,6 +60,18 @@ signal_less_feature_enabled()
     // enqueue path cannot afford an env lookup per batch.
     static const bool _enabled = []() {
         if(!common::get_env("ROCPROFILER_KFD_DISPATCH_LOG_SIGNAL_LESS", false)) return false;
+        // §3.6(e): register the fork-child abandon handler HERE, where the feature
+        // is decided -- every path that creates signal-less state passes this gate
+        // first, so "state exists => a handler is registered" is a property of the
+        // gate, not of the reader lifecycle (which may never start). If
+        // pthread_atfork fails, the feature stays OFF: no state can then exist
+        // without a handler to abandon it in a child.
+        if(int _rc = pthread_atfork(nullptr, nullptr, signal_less_abandon_in_child); _rc != 0)
+        {
+            ROCP_WARNING << "KFD dispatch-log: pthread_atfork failed (" << _rc
+                         << "), signal-less kernel-dispatch completion stays DISABLED";
+            return false;
+        }
         ROCP_WARNING << "KFD dispatch-log: signal-less kernel-dispatch completion is ACTIVE "
                         "(ROCPROFILER_KFD_DISPATCH_LOG_SIGNAL_LESS). Eligible batches publish "
                         "their packets untouched and complete from firmware records instead of "

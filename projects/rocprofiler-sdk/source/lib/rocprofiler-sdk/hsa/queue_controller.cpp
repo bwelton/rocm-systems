@@ -34,10 +34,12 @@
 
 #include <hsa/amd_hsa_queue.h>
 #include <hsa/amd_hsa_signal.h>
+#include <hsa/hsa_ext_amd.h>
 
 #include <rocprofiler-sdk/fwd.h>
 #include <unistd.h>
 #include <algorithm>
+#include <cstdint>
 #include <memory>
 #include <optional>
 
@@ -47,6 +49,26 @@ namespace hsa
 {
 namespace
 {
+// Read AGENT's own GPU-clock counter -- the same tick domain as fw_record::ts for
+// records emitted by AGENT (§1.2). Called exactly twice per queue lifetime, never
+// per dispatch. Returns 0 on any failure or on an untrustworthy sentinel; the
+// caller then fails closed (poison / signal path). `core` is the saved core table
+// the controller already holds, so this needs no free-function table accessor.
+uint64_t
+gpu_tick_now(const CoreApiTable& core, hsa_agent_t agent)
+{
+    hsa_amd_clock_counters_t c{};
+    if(core.hsa_agent_get_info_fn == nullptr) return 0;
+    if(core.hsa_agent_get_info_fn(
+           agent, static_cast<hsa_agent_info_t>(HSA_AMD_AGENT_INFO_CLOCK_COUNTERS), &c) !=
+       HSA_STATUS_SUCCESS)
+        return 0;
+    // Reject 0 and the kWindowOpen sentinel so no sentinel is ever stored as a
+    // real t_open/t_close and §1.5's boundary reasoning never sees a wrapped tick.
+    if(c.gpu_clock_counter == 0 || c.gpu_clock_counter == kfd::kWindowOpen) return 0;
+    return c.gpu_clock_counter;
+}
+
 // HSA Intercept Functions (create_queue/destroy_queue)
 hsa_status_t
 create_queue(hsa_agent_t        agent,
@@ -331,7 +353,11 @@ queue_controller_iterate_attach_queue(hsa_queue_t* queue, hsa_agent_t agent, voi
             qc->serializer(new_queue.get()).wlock([&](auto& serializer) {
                 serializer.add_queue(&queue, *new_queue);
             });
-            qc->add_queue(queue, std::move(new_queue));
+            // is_compute is an ASSUMPTION here (the attach callback carries no
+            // engine type); is_attach is a fact about this call site (§3.9). Both
+            // written out. Attach opens no window and latches the process-wide
+            // disable, so its dispatches take the signal path.
+            qc->add_queue(queue, std::move(new_queue), /*is_compute=*/true, /*is_attach=*/true);
             registration_consumed = true;
             ROCP_INFO << "Adding queue from queue registration for HSA agent handle "
                       << agent.handle;
@@ -373,7 +399,8 @@ queue_controller_load_attach_queues()
 void
 QueueController::add_queue(hsa_queue_t*           id,
                            std::unique_ptr<Queue> queue,
-                           bool                   create_interposition_state)
+                           bool                   is_compute,
+                           bool                   is_attach)
 {
     CHECK(queue);
     const auto agent_id = queue->get_agent().get_rocp_agent()->id;
@@ -392,27 +419,47 @@ QueueController::add_queue(hsa_queue_t*           id,
         });
     });
 
-    // Signal-less live-queue bookkeeping only: with the feature off, no live-queue
-    // ownership is tracked, so this is inert. EVERY live compute queue registers at
-    // creation because a queue that predates the session or never dispatches still
-    // owns its slot; a queue whose doorbell cannot be resolved registers with no
-    // slot, making every slot on its GPU non-injective.
-    if(kfd::signal_less_feature_enabled())
+    // §1.3 Path 1: signal-less live-queue bookkeeping and window open. Gated on
+    // is_compute -- only a compute queue's doorbell can source a CP dispatch-log
+    // record (§3.9) -- and on fork safety. Inert with the feature off. Every live
+    // compute queue registers ownership (a queue that predates the session or never
+    // dispatches still owns its slot); the clock is read once, before the map lock.
+    if(is_compute && kfd::signal_less_feature_enabled() && !kfd::signal_less_child_stale())
     {
-        if(const auto* _queue = get_queue(*id))
+        if(const auto* _q = get_queue(*id))
         {
-            auto       _slot = std::optional<uint32_t>{};
-            const auto _gpu_id =
-                static_cast<uint32_t>(_queue->get_agent().get_rocp_agent()->gpu_id);
-            if(auto _db =
-                   capture_doorbell_key(_gpu_id, _queue->get_id(), _queue->intercept_queue()))
-                _slot = _db->doorbell_off;
-
-            kfd::add_live_queue(_queue->get_id().handle, _gpu_id, _slot);
+            const auto _gpu     = static_cast<uint32_t>(_q->get_agent().get_rocp_agent()->gpu_id);
+            auto       _slot    = std::optional<uint32_t>{};
+            bool       _poison  = false;
+            bool       _disable = is_attach;  // §0.4 SW-1': an adopted queue's history is unseen
+            if(auto _db = capture_doorbell_key(_q->intercept_queue()))
+            {
+                _slot = *_db;  // a live owner, always registered with its real slot
+                if(!is_attach)
+                {
+                    const uint64_t _tick =
+                        gpu_tick_now(get_core_table(), _q->get_agent().get_hsa_agent());
+                    if(_tick == 0)
+                        _poison = true;  // §1.2 clock failure: slot-scoped poison
+                    else
+                        _poison = kfd::doorbell_map()
+                                      .open_window(_gpu, _q->get_id(), *_slot, _tick)
+                                      .overlapped;  // §1.5.1 two live owners
+                }
+            }
+            else
+            {
+                _disable = true;  // capture failed: an unwindowed owner exists (§1.2)
+            }
+            kfd::add_live_queue(_q->get_id().handle, _gpu, _slot);
+            if(_poison && _slot) kfd::poison_slot(_gpu, *_slot);
+            if(_disable) kfd::signal_less_disable_permanently();
         }
     }
 
-    if(create_interposition_state)
+    // Interposition-state creation wants the same answer as the signal-less gate:
+    // only a compute queue's AQL ring can be interposed.
+    if(is_compute)
     {
         queue_interposition::create_queue_state(id);
     }
@@ -430,45 +477,44 @@ QueueController::destroy_queue(hsa_queue_t* id)
 
     const auto _queue_token = queue->get_id().handle;
 
-    // Signal-less generation/reuse closure, before the doorbell generation is
-    // bumped. Inert with the feature off (pairs with the gated add_queue
-    // bookkeeping). The lock sequence is load-bearing:
-    //
-    //   1. begin_close: takes the hub lock and RELEASES it
-    //   2. fence:       takes gate_lock, holding NO hub lock
-    //   3. finish_close: takes the hub lock again (strand + quarantine)
-    //
-    // The enqueue path holds gate_lock while taking the hub lock, so this path
-    // must never hold the hub lock while waiting on gate_lock. It holds at most
-    // one of the two at any instant, so no cycle exists.
-    //
-    // Queue::sync() below does NOT cover the in-flight records: it waits on
-    // _active_kernels, which only the legacy path increments, so for an inline
-    // signal-less dispatch it returns immediately.
-    if(kfd::signal_less_feature_enabled())
+    // §1.3 Path 4: close this queue's owner window. Inert with the feature off and
+    // gated for fork safety. Holds at most one of {gate, DoorbellMap, hub, registry}
+    // at any instant, so no lock cycle exists. Never blocks on the reader.
+    if(kfd::signal_less_feature_enabled() && !kfd::signal_less_child_stale())
     {
-        kfd::begin_close_signal_less_queue(_queue_token);
-        queue_interposition::fence_queue_gate(id);
-        // Wait for the hardware to finish this queue's dispatches BEFORE deciding what
-        // to strand: an unfinished kernel has no EOP record yet. QueueState is still
-        // alive here (destroy_queue_state() runs further down) and gate_lock was fenced
-        // above, so next_submit_pos is final.
-        kfd::drain_close_signal_less_queue(_queue_token, [id](uint64_t _deadline_ns) {
-            return queue_interposition::wait_queue_hw_drained(id, _deadline_ns);
-        });
-        kfd::finish_close_signal_less_queue(_queue_token);
+        // Step 0: latch admission AND snapshot next_submit_pos in ONE gate_lock
+        // section (§1.5.4). The latch precedes the snapshot; both are ordered
+        // against every publishing critical section by that lock, so no separate
+        // fence is needed and every already-registered packet is <= P.
+        const uint64_t _P = queue_interposition::close_admission_and_snapshot(id);
+
+        // Step 0b: derive (gpu, slot) BEFORE step 6 destroys the mapping; skip the
+        // window work entirely when this queue never resolved a slot.
+        const auto _slot = kfd::owner_registry().slot_of(_queue_token);
+        const auto _gpu  = kfd::owner_registry().gpu_of(_queue_token);
+        if(_slot && _gpu)
+        {
+            // Step 2: HW drain against the snapshot P, unconditionally -- this
+            // queue's UNREGISTERED dispatches also produce firmware records that an
+            // unanchored t_close could misattribute (§1.3 Path 4). Bounded by the
+            // per-close budget; the aggregate pool is deleted (§3.5).
+            const uint64_t _deadline = kfd::steady_now_ns() + kfd::close_drain_budget_ns();
+            const bool     _drained  = queue_interposition::wait_queue_hw_drained(id, _P, _deadline);
+            // Step 3: read t_close AFTER the drain, before any lock, from this
+            // queue's agent.
+            const uint64_t _tick =
+                gpu_tick_now(get_core_table(), queue->get_agent().get_hsa_agent());
+            // Step 4: a truncated close or a clock failure leaves t_close unable to
+            // bound anything, so poison the slot (§1.5.3).
+            if(!_drained || _tick == 0) kfd::poison_slot(*_gpu, *_slot);
+            // Step 5: stamp t_close and the GC deadline (nullptr if no window).
+            kfd::doorbell_map().close_window(
+                queue->get_id(), _tick, kfd::steady_now_ns() + kfd::close_drain_budget_ns());
+        }
+
+        // Step 6: drop ownership so a surviving co-owner becomes injective again.
+        kfd::remove_live_queue(_queue_token);
     }
-
-    // KFD dispatch-log: retire this queue's doorbell binding (bumps generation
-    // so a reused doorbell cannot misattribute records to this dead queue). The
-    // gate keeps a forked child out of the DoorbellMap lock. For the signal path
-    // this bump is the protection; for signal-less the quarantine above is, and
-    // the two are independent.
-    if(kfd::kfd_dispatch_log_available()) kfd::doorbell_map().on_queue_destroyed(queue->get_id());
-
-    // Drop this queue's ownership so a surviving co-owner becomes injective again.
-    // Inert with the feature off; pairs with the gated add_live_queue above.
-    if(kfd::signal_less_feature_enabled()) kfd::remove_live_queue(_queue_token);
 
     queue_interposition::destroy_queue_state(id);
     queue->sync();
@@ -823,10 +869,8 @@ queue_controller_init(RocAttachDispatchTable* attach_table)
     if(enable_queue_intercept()) queue_init();
 }
 
-std::optional<kfd::queue_doorbell_entry>
-capture_doorbell_key(uint32_t               gpu_id,
-                     rocprofiler_queue_id_t queue_id,
-                     const hsa_queue_t*     intercept_queue)
+std::optional<uint32_t>
+capture_doorbell_key(const hsa_queue_t* intercept_queue)
 {
     // Extract the queue's hardware doorbell pointer from its intercept queue's
     // doorbell signal (HSA-internal amd_signal_t layout; same pattern as
@@ -846,18 +890,10 @@ capture_doorbell_key(uint32_t               gpu_id,
     }
     if(hwptr == 0) return std::nullopt;
 
-    // Page size is constant for the process; cache it rather than syscall on every
-    // dispatch.
-    static const uint64_t page_size = []() {
-        long ps = sysconf(_SC_PAGESIZE);
-        return (ps > 0) ? static_cast<uint64_t>(ps) : 4096ull;
-    }();
-
     // Page-relative doorbell slot; must match what the reader derives from each
-    // firmware record (kfd::doorbell_off_to_page_slot). bind_and_resolve binds once
-    // per queue (write lock on the first dispatch), then is a plain read lock.
-    const uint32_t slot = kfd::doorbell_ptr_to_page_slot(hwptr, page_size);
-    return kfd::doorbell_map().bind_and_resolve(gpu_id, queue_id, slot);
+    // firmware record (kfd::doorbell_off_to_page_slot). The 4 KiB / 1024-dword
+    // mask is baked in (§3.2) -- no sysconf, no bind (open_window binds now).
+    return kfd::doorbell_ptr_to_page_slot(hwptr);
 }
 
 }  // namespace hsa

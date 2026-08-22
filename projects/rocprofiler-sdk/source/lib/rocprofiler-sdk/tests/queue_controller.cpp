@@ -30,12 +30,9 @@ namespace rocprofiler
 {
 namespace hsa
 {
-namespace
-{
-constexpr uint32_t kTestGpuId = 25567;  // any id; capture just threads it onto the entry
-}  // namespace
-// DOORBELL kind decodes hardware_doorbell_ptr's page slot; USER kind (.value aliases it), null
-// signal, and no queue all reject.
+// DOORBELL kind decodes hardware_doorbell_ptr's page slot (§3.2, pure derivation --
+// no bind, no page_size); USER kind (.value aliases it), null signal, and no queue
+// all reject.
 TEST(queue_controller, capture_doorbell_key)
 {
     volatile uint64_t doorbell   = 0;
@@ -45,8 +42,8 @@ TEST(queue_controller, capture_doorbell_key)
     auto db_sig                  = amd_signal_t{};
     db_sig.kind                  = AMD_SIGNAL_KIND_DOORBELL;
     db_sig.hardware_doorbell_ptr = &doorbell;
-    const uint64_t want_off      = kfd::doorbell_ptr_to_page_slot(
-        reinterpret_cast<uint64_t>(&doorbell), static_cast<uint64_t>(sysconf(_SC_PAGESIZE)));
+    const uint32_t want_slot     = kfd::doorbell_ptr_to_page_slot(
+        reinterpret_cast<uint64_t>(&doorbell));
     // has_queue=false models "no intercept queue"; sig=nullptr models a null doorbell signal.
     struct tc
     {
@@ -63,13 +60,10 @@ TEST(queue_controller, capture_doorbell_key)
     {
         auto q            = hsa_queue_t{};
         q.doorbell_signal = hsa_signal_t{.handle = reinterpret_cast<uint64_t>(tc.sig)};
-        auto e            = capture_doorbell_key(
-            kTestGpuId, rocprofiler_queue_id_t{1}, tc.has_queue ? &q : nullptr);
+        auto e            = capture_doorbell_key(tc.has_queue ? &q : nullptr);
         EXPECT_EQ(e.has_value(), tc.accept) << tc.label;
         if(!tc.accept || !e.has_value()) continue;
-        EXPECT_EQ(e->doorbell_off, want_off) << tc.label;
-        EXPECT_EQ(e->generation, 0u) << tc.label;
-        EXPECT_EQ(e->gpu_id, kTestGpuId) << tc.label;  // slots repeat across GPUs
+        EXPECT_EQ(*e, want_slot) << tc.label;
     }
 }
 }  // namespace hsa

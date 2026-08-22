@@ -101,15 +101,5 @@ signal_less_abandon_in_child();
 bool
 signal_less_child_stale();
 
-// Bounded wait for the reader to pair firmware records still outstanding on a
-// closing queue's slot. Called between begin_ and finish_close, holding NO lock.
-// `wait_hw_drained` runs FIRST and must block until the hardware has consumed
-// everything submitted: waiting on records the GPU has not produced yet would
-// strand dispatches whose kernels are simply still running. Injected to keep
-// this free of the HSA layer. Returns how many were still pending at give-up.
-size_t
-drain_close_signal_less_queue(uint64_t                             queue_token,
-                              const std::function<bool(uint64_t)>& wait_hw_drained);
-
 }  // namespace kfd
 }  // namespace rocprofiler

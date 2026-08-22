@@ -206,6 +206,24 @@ owner_registry()
 }
 
 void
+poison_slot(uint32_t gpu_id, uint32_t doorbell_slot)
+{
+    if(g_child_stale.load(std::memory_order_acquire)) return;
+    // Leak + permanently quarantine in one hub critical section. The returned
+    // payloads are released here, off the hub lock; releasing one runs no client
+    // code, so this is safe on the destroying / creating thread.
+    auto _stranded = signal_less_hub().quarantine_slot(gpu_id, doorbell_slot);
+    if(_stranded.empty()) return;
+    note_signal_less_losses();
+    ROCP_WARNING << fmt::format(
+        "KFD dispatch-log: doorbell slot {} poisoned (structural ambiguity or truncated close); {} "
+        "in-flight signal-less dispatch(es) emit no record and are signal-path-only for the rest "
+        "of the process.",
+        doorbell_slot,
+        _stranded.size());
+}
+
+void
 add_live_queue(uint64_t queue_token, uint32_t gpu_id, std::optional<uint32_t> doorbell_slot)
 {
     if(g_child_stale.load(std::memory_order_acquire)) return;
@@ -213,34 +231,14 @@ add_live_queue(uint64_t queue_token, uint32_t gpu_id, std::optional<uint32_t> do
     if(_result != OwnerRegistry::add_result::collision) return;
 
     // A second live owner means a firmware record on this slot can no longer be
-    // attributed to one queue.
-    auto _stranded = signal_less_hub().quarantine_slot(gpu_id, *doorbell_slot);
-    if(_stranded.empty()) return;
-
-    note_signal_less_losses();
-    ROCP_WARNING << fmt::format(
-        "KFD dispatch-log: doorbell slot {} now has more than one live queue, so firmware records "
-        "for it are ambiguous. The slot is quarantined for the rest of the process and {} "
-        "in-flight signal-less dispatch(es) on it emit no record; those queues use signals.",
-        *doorbell_slot,
-        _stranded.size());
+    // attributed to one queue: the registry's collision verdict converges on the
+    // same poison as the window-overlap verdict (§1.5.1).
+    poison_slot(gpu_id, *doorbell_slot);
 }
 
-void
-begin_close_signal_less_queue(uint64_t queue_token)
-{
-    if(g_child_stale.load(std::memory_order_acquire)) return;
-    auto _slot = owner_registry().slot_of(queue_token);
-    auto _gpu  = owner_registry().gpu_of(queue_token);
-    if(!_slot || !_gpu) return;
-    // Hub lock is taken and released inside; the caller fences gate_lock next.
-    signal_less_hub().mark_slot_closing(*_gpu, *_slot);
-}
-
-// Per-queue ceiling on the close drain. On the reported repro a 300 ms delay
-// took loss from ~46% to ~0, so the natural completion+copy+pair latency sits
-// under that; 250 ms covers it while staying sub-second. Tunable because the
-// right value is workload-dependent.
+// Per-close ceiling on the hardware drain and, reused, the closed-window GC grace
+// (§1.6.2). The aggregate 2 s pool is deleted (§3.5, TEARDOWN-LATENCY); this is
+// the only close-path knob.
 uint64_t
 close_drain_budget_ns()
 {
@@ -252,106 +250,27 @@ close_drain_budget_ns()
     return _v;
 }
 
-// Process-wide ceiling shared by every close, so N queues closing at teardown
-// cannot multiply the per-queue budget into minutes. Comparable to the 5 s
-// Queue::sync() timeout already on the destroy path, so it does not dominate.
-std::atomic<uint64_t>&
-close_drain_remaining_ns()
-{
-    static auto _v = std::atomic<uint64_t>{2'000'000'000ull};  // 2 s total
-    return _v;
-}
-
-size_t
-drain_close_signal_less_queue(uint64_t                             queue_token,
-                              const std::function<bool(uint64_t)>& wait_hw_drained)
-{
-    if(g_child_stale.load(std::memory_order_acquire)) return 0;
-    if(!signal_less_feature_enabled()) return 0;
-
-    auto _slot = owner_registry().slot_of(queue_token);
-    auto _gpu  = owner_registry().gpu_of(queue_token);
-    if(!_slot || !_gpu) return 0;
-
-    auto& _hub = signal_less_hub();
-
-    // A queue that never registered a signal-less dispatch has nothing to wait
-    // for, so it pays nothing at destroy. Injectivity makes this slot's pending
-    // count exactly this queue's outstanding count.
-    if(_hub.pending_for_slot(*_gpu, *_slot) == 0) return 0;
-
-    // ONE budget for both waits: the GPU finishing and the reader pairing are two
-    // halves of the same close, and doubling the timeout would double teardown.
-    const uint64_t _remaining = close_drain_remaining_ns().load(std::memory_order_relaxed);
-    const uint64_t _budget    = std::min(close_drain_budget_ns(), _remaining);
-    if(_budget == 0) return _hub.pending_for_slot(*_gpu, *_slot);
-
-    const uint64_t _start    = steady_now_ns();
-    const uint64_t _deadline = _start + _budget;
-
-    // PHASE 1: until the hardware has finished, the EOP records for in-flight
-    // dispatches do not exist yet, so polling the hub would see a low pending
-    // count and strand kernels that were merely still running. Standard tracing
-    // gets this from Queue::sync() waiting on _active_kernels; the inline path
-    // never increments that, so we wait on the queue's own read index.
-    const bool _hw_drained = wait_hw_drained ? wait_hw_drained(_deadline) : true;
-
-    // PHASE 2: now the records exist, wait for the reader to pair them. No lock is
-    // held across either wait: pending_for_slot() takes the hub lock and releases
-    // it on every poll, and the caller already released gate_lock.
-    auto _pending = _hub.pending_for_slot(*_gpu, *_slot);
-    while(_pending > 0 && steady_now_ns() < _deadline)
-    {
-        nudge_reader();
-        std::this_thread::sleep_for(std::chrono::microseconds{500});
-        _pending = _hub.pending_for_slot(*_gpu, *_slot);
-    }
-
-    const uint64_t _spent = steady_now_ns() - _start;
-    // Saturating: never wrap the shared budget below zero.
-    auto& _pool = close_drain_remaining_ns();
-    auto  _have = _pool.load(std::memory_order_relaxed);
-    while(!_pool.compare_exchange_weak(
-        _have, _spent >= _have ? 0 : _have - _spent, std::memory_order_relaxed))
-    {}
-
-    ROCP_INFO << fmt::format(
-        "KFD dispatch-log: close drain for gpu {} slot {} waited {} us (hardware {}), {} "
-        "dispatch(es) still outstanding",
-        *_gpu,
-        *_slot,
-        _spent / 1000,
-        _hw_drained ? "drained" : "still busy at the deadline",
-        _pending);
-    return _pending;
-}
-
 void
-finish_close_signal_less_queue(uint64_t queue_token)
+signal_less_disable_permanently()
 {
     if(g_child_stale.load(std::memory_order_acquire)) return;
-    auto _slot = owner_registry().slot_of(queue_token);
-    auto _gpu  = owner_registry().gpu_of(queue_token);
-    if(!_slot || !_gpu) return;
-
-    // Leak + permanently quarantine in one hub critical section. The returned
-    // payloads are released here, off the hub lock; releasing one runs no client
-    // code, so this is safe on the destroying thread.
-    auto _stranded = signal_less_hub().quarantine_slot(*_gpu, *_slot);
-
-    // The reader owns its retained starts, so ask it to purge rather than touching
-    // them from this thread; results are behind their own lock and can be dropped
-    // directly.
-    request_reader_slot_purge(*_gpu, *_slot);
-
-    if(_stranded.empty()) return;
+    // Part 1: sticky process-wide latch, so resolve()/open_window() refuse
+    // everywhere and register_batch() rejects under m_mu (§1.1(b)).
+    signal_less_disable_latch().store(true, std::memory_order_release);
+    // Part 2: drain the hub while it is still LIVE -- drain_for_teardown() sets
+    // m_mode=stopping and leaks+ledgers every existing entry in one m_mu section.
+    // Deliberately NOT m_abandoned (the fork-child latch, which would no-op the
+    // drain and force-retire live ids). Part 3 (the register_batch latch check)
+    // closes the register-vs-drain race by the mutex chain.
+    auto _loss = signal_less_hub().drain_for_teardown();
+    if(_loss.second.dispatches == 0) return;
     note_signal_less_losses();
     ROCP_WARNING << fmt::format(
-        "KFD dispatch-log: queue destroyed with {} in-flight signal-less dispatch(es) on doorbell "
-        "slot {}; they emit no record and their correlation ids are not retired. The slot is "
-        "signal-path-only for the rest of the process.",
-        _stranded.size(),
-        *_slot);
+        "KFD dispatch-log: signal-less disabled process-wide (a doorbell owner this process never "
+        "windowed exists); {} in-flight dispatch(es) across {} correlation id(s) drained and "
+        "ledgered.",
+        _loss.second.dispatches,
+        _loss.second.correlation_ids);
 }
 
 void

@@ -23,9 +23,11 @@
 #pragma once
 
 #include "lib/rocprofiler-sdk/kfd/correlation_types.hpp"
+#include "lib/rocprofiler-sdk/kfd/doorbell_map.hpp"
 
 #include <atomic>
 #include <cstdint>
+#include <iterator>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -85,11 +87,14 @@ class DispatchHub
 {
 public:
     // `correlation_id` is a value, never dereferenced by the hub: it counts unique
-    // ids in a loss report and populates the ledger finalize must skip.
+    // ids in a loss report and populates the ledger finalize must skip. `window`
+    // is the owner_window this dispatch was registered against; the resolution
+    // rule (§1.4) selects an entry by containing the record's START tick in it.
     struct registration
     {
         correlation_key key            = {};
         uint64_t        correlation_id = 0;
+        window_ptr      window         = {};
         PayloadT        payload        = {};
     };
 
@@ -128,6 +133,12 @@ public:
         if(m_abandoned.load(std::memory_order_acquire)) return false;
 
         auto lk = std::lock_guard<std::mutex>{m_mu};
+        // §1.1(b) part 3: reject on the process-wide disable latch, checked under
+        // m_mu (NOT m_mode, which is teardown-only and must keep admitting
+        // in-flight batches -- §2.3). The mutex chain makes this race-free against
+        // signal_less_disable_permanently()'s drain: a batch that raced past it is
+        // swept by the drain; one that acquires m_mu after it observes the latch.
+        if(signal_less_disabled()) return false;
 
         for(size_t i = 0; i < batch.size(); ++i)
         {
@@ -138,9 +149,11 @@ public:
 
         for(auto& reg : batch)
         {
-            auto& e          = m_entries[reg.key];
+            auto e           = entry{};
             e.correlation_id = reg.correlation_id;
+            e.window         = std::move(reg.window);
             e.payload        = std::move(reg.payload);
+            m_entries.emplace(reg.key, std::move(e));
         }
         return true;
     }
@@ -152,6 +165,7 @@ public:
         if(m_abandoned.load(std::memory_order_acquire)) return false;
 
         auto lk = std::lock_guard<std::mutex>{m_mu};
+        if(signal_less_disabled()) return false;
         if(m_mode != session_mode::running) return false;
         for(size_t i = 0; i < keys.size(); ++i)
         {
@@ -164,77 +178,70 @@ public:
 
     // --- reader side ------------------------------------------------------
 
-    // Cleared only by the entry leaving PENDING. No session-mode gate, for the same
-    // reason as record_kernel_end: a START seen during the teardown drain is what
-    // gives that drain's EOP an interval instead of a no-timing completion.
-    bool record_kernel_start(const correlation_key& key, uint64_t start_ticks)
-    {
-        if(m_abandoned.load(std::memory_order_acquire)) return false;
-
-        auto lk = std::lock_guard<std::mutex>{m_mu};
-        auto it = m_entries.find(key);
-        if(it == m_entries.end()) return false;
-        it->second.start_ticks = start_ticks;
-        return true;
-    }
-
-    // NO session-mode gate: the final teardown drain runs after the mode is
-    // already stopping, and an EOP that arrives then still proves its kernel
-    // finished, so completing it is strictly better than leaking it.
+    // Time-as-generation resolution (§1.4). The drain already paired START<->EOP
+    // and hands one record here, so there is one hub call and one lock per record.
+    // With a known START tick, select the entry whose window STRICTLY contains it
+    // (containment applied even for a sole candidate -- a stale pending entry could
+    // be the sole candidate while the record's true owner is an unregistered later
+    // dispatch on a colliding low-32 id). With no START (shape ii), accept only a
+    // sole candidate on a first_owner, non-superseded window. Otherwise drop.
     //
-    // A firmware EOP proves the kernel completed. Takes ownership exactly once;
-    // the loser of a race against a loss transition gets nullopt.
-    // `drain_loss_free` is the reader's wptr verdict: an EOP observed under an
-    // overrun proves nothing about WHICH dispatch it belongs to, so it completes
-    // nothing. A key with no live entry is REJECTED, never cached -- a result
-    // with no pending owner must not be applied to a later same-key dispatch.
-    std::optional<proven> record_kernel_end(const correlation_key& key,
-                                            uint64_t               end_ticks,
-                                            bool                   drain_loss_free)
+    // NO session-mode gate: an EOP arriving during the teardown drain still proves
+    // its kernel finished. A key with no live entry is REJECTED, never cached.
+    std::optional<proven> record_kernel_end(const correlation_key&         key,
+                                            const std::optional<uint64_t>& start_ticks_opt,
+                                            uint64_t                       end_ticks)
     {
         if(m_abandoned.load(std::memory_order_acquire)) return std::nullopt;
-        if(!drain_loss_free) return std::nullopt;
 
         auto lk = std::lock_guard<std::mutex>{m_mu};
 
-        auto it = m_entries.find(key);
-        if(it == m_entries.end()) return std::nullopt;
+        auto [first, last] = m_entries.equal_range(key);
+        if(first == last) return std::nullopt;
 
-        auto out        = proven{};
-        out.key         = key;
-        out.start_ticks = it->second.start_ticks;
-        out.end_ticks   = end_ticks;
-        out.payload     = std::move(it->second.payload);
-        m_entries.erase(it);
-        return out;
+        auto take = [&](typename pending_entry_map::iterator it) {
+            auto out        = proven{};
+            out.key         = it->first;
+            out.start_ticks = start_ticks_opt;
+            out.end_ticks   = end_ticks;
+            out.payload     = std::move(it->second.payload);
+            m_entries.erase(it);
+            return out;
+        };
+
+        if(start_ticks_opt)
+        {
+            const uint64_t t = *start_ticks_opt;
+            for(auto it = first; it != last; ++it)
+            {
+                const auto& w = it->second.window;
+                if(w && w->t_open < t && t < w->t_close.load(std::memory_order_acquire))
+                {
+                    if(end_ticks < t) break;  // free sanity check -> drop
+                    return take(it);
+                }
+            }
+            return std::nullopt;  // no containing window
+        }
+
+        // Unknown START: sole candidate on a first_owner, non-superseded window.
+        if(std::next(first) != last) return std::nullopt;
+        const auto& w = first->second.window;
+        if(!w || !w->first_owner) return std::nullopt;
+        if(w->superseded.load(std::memory_order_acquire)) return std::nullopt;
+        return take(first);
     }
 
     // --- loss side --------------------------------------------------------
 
-    // Eligibility must stop RESERVING the slot before the queue's gate_lock is
-    // fenced, or a batch can slip in behind the fence.
-    void mark_slot_closing(uint32_t gpu_id, uint32_t doorbell_slot)
-    {
-        if(m_abandoned.load(std::memory_order_acquire)) return;
-        auto lk = std::lock_guard<std::mutex>{m_mu};
-        m_closing.insert({gpu_id, doorbell_slot});
-    }
-
-    bool is_closing(uint32_t gpu_id, uint32_t doorbell_slot) const
-    {
-        if(m_abandoned.load(std::memory_order_acquire)) return false;
-        auto lk = std::lock_guard<std::mutex>{m_mu};
-        return m_closing.count({gpu_id, doorbell_slot}) != 0;
-    }
-
-    // Slot collision or queue close / generation bump.
+    // Structural-ambiguity poison ONLY (§1.5.1, §1.5.3): two live owners on one
+    // slot, a truncated close, or a clock failure. Permanent for the process.
     std::vector<leaked> quarantine_slot(uint32_t gpu_id, uint32_t doorbell_slot)
     {
         if(m_abandoned.load(std::memory_order_acquire)) return {};
 
         auto lk = std::lock_guard<std::mutex>{m_mu};
         m_quarantined.insert({gpu_id, doorbell_slot});
-        m_closing.insert({gpu_id, doorbell_slot});
         auto out = std::vector<leaked>{};
         for(auto it = m_entries.begin(); it != m_entries.end();)
         {
@@ -251,6 +258,38 @@ public:
         return out;
     }
 
+    // §1.6.2 deferred GC: leak+ledger every entry of a window that closed at least
+    // close_grace_ns ago. Called on the processor's periodic tick. Returns the
+    // payloads for the caller to release OUTSIDE the lock (the hub's standing
+    // contract), plus the loss stats.
+    std::pair<std::vector<leaked>, loss_stats> gc_closed_windows(uint64_t now_ns)
+    {
+        if(m_abandoned.load(std::memory_order_acquire)) return {};
+
+        auto lk  = std::lock_guard<std::mutex>{m_mu};
+        auto out = std::vector<leaked>{};
+        auto ids = correlation_id_set{};
+        for(auto it = m_entries.begin(); it != m_entries.end();)
+        {
+            const auto& w = it->second.window;
+            if(w && w->t_close.load(std::memory_order_acquire) != kWindowOpen &&
+               now_ns >= w->gc_deadline_ns)
+            {
+                ids.insert(it->second.correlation_id);
+                out.emplace_back(leak_locked(it));
+                it = m_entries.erase(it);
+            }
+            else
+            {
+                ++it;
+            }
+        }
+        auto stats            = loss_stats{};
+        stats.dispatches      = out.size();
+        stats.correlation_ids = ids.size();
+        return {std::move(out), stats};
+    }
+
     // Teardown step 5: everything still PENDING becomes LEAKED before the task
     // group is joined and correlation ids are finalized (requirement 7, U18).
     std::pair<std::vector<leaked>, loss_stats> drain_for_teardown()
@@ -265,25 +304,24 @@ public:
     // --- queries ----------------------------------------------------------
 
     // correlation_id_finalize() must NOT force-retire a leaked id: its kernel may
-    // still be running.
+    // still be running. Once the ledger saturates (§3.12) this returns true
+    // unconditionally -- the conservative "do not force-retire" answer -- at O(1)
+    // memory, so a pathological loss stream cannot grow the set forever.
     bool is_ledgered(uint64_t correlation_id) const
     {
         if(m_abandoned.load(std::memory_order_acquire)) return false;
         auto lk = std::lock_guard<std::mutex>{m_mu};
+        if(m_ledger_saturated) return true;
         return m_ledger.count(correlation_id) != 0;
     }
 
-    // Exactly what the close drain waits on.
-    size_t pending_for_slot(uint32_t gpu_id, uint32_t doorbell_slot) const
+    // Total live PENDING entries. Introspection for the state-bound tests (T-U4);
+    // production reasons per-window, never per-slot, so no slot-scoped count exists.
+    size_t pending_count() const
     {
         if(m_abandoned.load(std::memory_order_acquire)) return 0;
-        auto   lk      = std::lock_guard<std::mutex>{m_mu};
-        size_t pending = 0;
-        for(const auto& itr : m_entries)
-        {
-            if(itr.first.gpu_id == gpu_id && itr.first.doorbell_off == doorbell_slot) ++pending;
-        }
-        return pending;
+        auto lk = std::lock_guard<std::mutex>{m_mu};
+        return m_entries.size();
     }
 
     session_mode mode() const
@@ -311,26 +349,38 @@ public:
 private:
     struct entry
     {
-        uint64_t                correlation_id = 0;
-        std::optional<uint64_t> start_ticks    = {};
-        PayloadT                payload        = {};
+        uint64_t   correlation_id = 0;
+        window_ptr window         = {};
+        PayloadT   payload        = {};
     };
 
     // A doorbell slot is only unique per GPU, so every slot-keyed container is
-    // keyed by the pair, never the slot alone.
-    using slot_key           = std::pair<uint32_t, uint32_t>;  // (gpu_id, doorbell_slot)
-    using slot_set           = std::set<slot_key>;
-    using pending_entry_map  = std::unordered_map<correlation_key, entry, correlation_key_hash>;
+    // keyed by the pair, never the slot alone. A key3 can be held by several
+    // windows at once -- that IS the recycled-doorbell collision, now representable
+    // instead of refused -- so this is a multimap.
+    using slot_key          = std::pair<uint32_t, uint32_t>;  // (gpu_id, doorbell_slot)
+    using slot_set          = std::set<slot_key>;
+    using pending_entry_map = std::unordered_multimap<correlation_key, entry, correlation_key_hash>;
     using correlation_id_set = std::unordered_set<uint64_t>;
 
-    // Caller holds m_mu. A key may be registered only once and never onto a
-    // quarantined slot -- which, being permanent, is what keeps a leaked key from
-    // ever matching again. Session mode is deliberately NOT part of this: it
-    // gates eligibility, not registration.
+    // Cap on the loss ledger (§3.12). Past it, is_ledgered() answers true always.
+    static constexpr size_t kLedgerCap = 1u << 20;
+
+    // Caller holds m_mu. A key may be registered onto a quarantined slot never,
+    // and onto a slot that already has an OPEN-window entry for this key3 never
+    // (a 2^32 low-32 wrap on one live queue). ACROSS windows -- a recycled
+    // doorbell -- recurrence is exactly the case this design handles, so it is
+    // admitted. Session mode gates eligibility, not registration.
     bool key_admissible_locked(const correlation_key& key) const
     {
-        return m_entries.count(key) == 0 &&
-               m_quarantined.count({key.gpu_id, key.doorbell_off}) == 0;
+        if(m_quarantined.count({key.gpu_id, key.doorbell_off}) != 0) return false;
+        auto [first, last] = m_entries.equal_range(key);
+        for(auto it = first; it != last; ++it)
+        {
+            const auto& w = it->second.window;
+            if(w && w->t_close.load(std::memory_order_acquire) == kWindowOpen) return false;
+        }
+        return true;
     }
 
     // Caller holds m_mu. Does NOT erase; callers that iterate erase themselves.
@@ -340,7 +390,11 @@ private:
         out.key            = it->first;
         out.correlation_id = it->second.correlation_id;
         out.payload        = std::move(it->second.payload);
-        m_ledger.insert(out.correlation_id);
+        if(!m_ledger_saturated)
+        {
+            m_ledger.insert(out.correlation_id);
+            if(m_ledger.size() >= kLedgerCap) m_ledger_saturated = true;
+        }
         return out;
     }
 
@@ -365,12 +419,12 @@ private:
     // inherited mutex or map.
     std::atomic<bool> m_abandoned = {false};
 
-    session_mode       m_mode    = session_mode::running;
-    pending_entry_map  m_entries = {};
-    correlation_id_set m_ledger  = {};
+    session_mode       m_mode            = session_mode::running;
+    pending_entry_map  m_entries         = {};
+    correlation_id_set m_ledger          = {};
+    bool               m_ledger_saturated = false;
     // A single GPU's queue destroy must not quarantine another GPU's live slot.
     slot_set m_quarantined = {};
-    slot_set m_closing     = {};
 };
 }  // namespace kfd
 }  // namespace rocprofiler

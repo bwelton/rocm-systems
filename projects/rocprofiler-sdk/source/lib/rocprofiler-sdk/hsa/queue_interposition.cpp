@@ -44,6 +44,7 @@
 #include "lib/rocprofiler-sdk/hsa/signal_pool.hpp"
 #include "lib/rocprofiler-sdk/internal_threading.hpp"
 #include "lib/rocprofiler-sdk/kernel_dispatch/tracing.hpp"
+#include "lib/rocprofiler-sdk/kfd/kfd_correlation.hpp"
 #include "lib/rocprofiler-sdk/kfd/kfd_profiler.hpp"
 #include "lib/rocprofiler-sdk/kfd/kfd_reader.hpp"
 #include "lib/rocprofiler-sdk/kfd/signal_less.hpp"
@@ -532,12 +533,11 @@ complete_signal_less_dispatch(kfd::signal_less_hub_t::proven&& proven)
     if(_warned.fetch_add(1, std::memory_order_relaxed) < 10)
     {
         ROCP_INFO << fmt::format(
-            "KFD dispatch-log: no timing for dispatch (reason={}, gpu={} slot={} idx={} gen={})",
+            "KFD dispatch-log: no timing for dispatch (reason={}, gpu={} slot={} idx={})",
             kfd::finalize_reason_name(_detail.reason),
             proven.key.gpu_id,
             proven.key.doorbell_off,
-            proven.key.dispatch_idx_low32,
-            proven.key.generation);
+            proven.key.dispatch_idx_low32);
     }
 }
 
@@ -582,9 +582,11 @@ signal_less_batch_eligible(Queue*                                            que
                            const rocprofiler_packet*                         packets,
                            uint64_t                                          num_packets,
                            uint64_t                                          base_pkt_index,
-                           std::vector<std::optional<kfd::correlation_key>>* keys_out)
+                           std::vector<std::optional<kfd::correlation_key>>* keys_out,
+                           kfd::window_ptr*                                  window_out)
 {
     keys_out->clear();
+    if(window_out) *window_out = {};
 
     // Cheapest gate first: with the feature off this is one relaxed load.
     if(kfd::signal_less_child_stale()) return false;
@@ -592,21 +594,21 @@ signal_less_batch_eligible(Queue*                                            que
 
     const auto _gpu_id = queue->get_agent().get_rocp_agent()->gpu_id;
     if(!kfd::ensure_reader_session(static_cast<uint32_t>(_gpu_id))) return false;
+    const auto _gpu = static_cast<uint32_t>(_gpu_id);
 
-    auto _db = capture_doorbell_key(
-        static_cast<uint32_t>(_gpu_id), queue->get_id(), queue->intercept_queue());
-    if(!_db) return false;
+    // Resolve the window open for this queue: rlock only, no clock, no bind (§1.3
+    // Path 2). No window (SDMA, poisoned/overlapped slot, disabled) -> signal path.
+    auto _w = kfd::doorbell_map().resolve(_gpu, queue->get_id());
+    if(!_w) return false;
+    const uint32_t _slot = (*_w)->slot;
 
     keys_out->assign(num_packets, std::nullopt);
     auto _flat = std::vector<kfd::correlation_key>{};
     for(uint64_t i = 0; i < num_packets; ++i)
     {
         if(!is_dispatch_packet(packets[i])) continue;
-        auto _key =
-            kfd::correlation_key{_db->doorbell_off,
-                                 static_cast<uint32_t>((base_pkt_index + i) & 0xFFFFFFFFULL),
-                                 _db->generation,
-                                 static_cast<uint32_t>(_gpu_id)};
+        auto _key = kfd::correlation_key{
+            _slot, static_cast<uint32_t>((base_pkt_index + i) & 0xFFFFFFFFULL), _gpu};
         (*keys_out)[i] = _key;
         _flat.emplace_back(_key);
     }
@@ -616,15 +618,22 @@ signal_less_batch_eligible(Queue*                                            que
         return false;
     }
 
-    // can_register_batch() carries the session-mode gate. is_closing() is
-    // eligibility-only: a batch already past this point may still register, which
-    // is what the destroy path fences before it strands.
-    const auto _gpu      = static_cast<uint32_t>(_gpu_id);
-    const bool _eligible = kfd::owner_registry().slot_uniquely_owned(_gpu, _db->doorbell_off) &&
+    // The admission latch (§1.5.4) replaces the deleted is_closing() hub call: a
+    // plain bool read while this thread already holds gate_lock, via the
+    // doorbell_tls handoff process_doorbell_impl set before calling the interceptor.
+    auto*      _st       = get_doorbell_tls().state;
+    const bool _eligible = kfd::owner_registry().slot_uniquely_owned(_gpu, _slot) &&
                            kfd::signal_less_hub().can_register_batch(_flat) &&
-                           !kfd::signal_less_hub().is_closing(_gpu, _db->doorbell_off);
+                           !(_st != nullptr && _st->admission_closed);
 
-    if(!_eligible) keys_out->clear();
+    if(_eligible)
+    {
+        if(window_out) *window_out = *_w;
+    }
+    else
+    {
+        keys_out->clear();
+    }
     return _eligible;
 }
 
@@ -754,10 +763,12 @@ write_interceptor(Queue*                                queue,
                                                   .correlation_id = corr_id,
                                                   .packet_data    = packet_data_array_t{}};
 
-        // Decided once for the whole batch, before any packet is modified.
-        auto       _signal_less_keys  = std::vector<std::optional<kfd::correlation_key>>{};
-        const bool _signal_less_batch = signal_less_batch_eligible(
-            queue, _packets, _num_packets, _base_pkt_index, &_signal_less_keys);
+        // Decided once for the whole batch, before any packet is modified. All
+        // packets in a batch share one queue, hence one owner_window.
+        auto            _signal_less_keys   = std::vector<std::optional<kfd::correlation_key>>{};
+        kfd::window_ptr _signal_less_window = {};
+        const bool      _signal_less_batch  = signal_less_batch_eligible(
+            queue, _packets, _num_packets, _base_pkt_index, &_signal_less_keys, &_signal_less_window);
         auto _signal_less_regs = std::vector<kfd::signal_less_hub_t::registration>{};
 
         // Searching across all the packets given during this write
@@ -939,6 +950,7 @@ write_interceptor(Queue*                                queue,
                 auto _reg           = kfd::signal_less_hub_t::registration{};
                 _reg.key            = *_signal_less_keys[i];
                 _reg.correlation_id = internal_corr_id;
+                _reg.window         = _signal_less_window;
 
                 auto& _pl           = _reg.payload;
                 _pl.callback_record = _packet_data.callback_record;
@@ -1063,17 +1075,23 @@ fence_queue_gate(const hsa_queue_t* queue)
     auto lk = std::lock_guard<std::mutex>{state->gate_lock};
 }
 
+uint64_t
+close_admission_and_snapshot(const hsa_queue_t* queue)
+{
+    auto state = lookup_queue_state(queue, /*create_if_missing=*/false);
+    if(!state) return 0;
+    auto lk                 = std::lock_guard<std::mutex>{state->gate_lock};
+    state->admission_closed = true;    // SW-2: no later batch can register
+    return state->next_submit_pos;     // INV-T snapshot, ordered by this same lock
+}
+
 bool
-wait_queue_hw_drained(const hsa_queue_t* queue, uint64_t deadline_ns)
+wait_queue_hw_drained(const hsa_queue_t* queue, uint64_t submit_pos, uint64_t deadline_ns)
 {
     auto state = lookup_queue_state(queue, /*create_if_missing=*/false);
     if(!state || !state->real_rdid) return true;
 
-    // next_submit_pos is only written by process_doorbell_impl under gate_lock,
-    // and the caller fenced that gate before calling us, so it is final here.
-    const uint64_t _submit_pos = state->next_submit_pos;
-
-    while(!hw_queue_drained(__atomic_load_n(state->real_rdid, __ATOMIC_ACQUIRE), _submit_pos))
+    while(!hw_queue_drained(__atomic_load_n(state->real_rdid, __ATOMIC_ACQUIRE), submit_pos))
     {
         if(kfd::steady_now_ns() >= deadline_ns) return false;
         std::this_thread::sleep_for(std::chrono::microseconds{200});

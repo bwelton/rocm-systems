@@ -26,20 +26,23 @@
 
 #include <rocprofiler-sdk/fwd.h>
 
+#include <atomic>
 #include <cstdint>
 #include <map>
+#include <memory>
+#include <optional>
 #include <unordered_map>
+#include <vector>
 
-// DoorbellMap: the SDK-side bridge between a firmware record's doorbell_off (the
-// only queue identity a record carries) and the SDK's rocprofiler_queue_id_t,
-// plus a per-doorbell generation counter.
+// DoorbellMap: time-as-generation identity (DESIGN_time_as_generation.md §1.1).
 //
-// The active KFD ABI has no ENUM_QUEUES ioctl, so this map is NOT populated from
-// the kernel. It is built from the SDK's own view of queue lifecycle:
-// bind_and_resolve() is called when a queue is observed at enqueue time,
-// on_queue_destroyed() when a queue goes away. Destroying a queue bumps the
-// doorbell's generation so a later record on a reused doorbell cannot be
-// misattributed to the dead queue's dispatches.
+// A firmware record carries no queue id, no VMID, no generation -- only a doorbell
+// slot, a low-32 dispatch id, and a GPU timestamp. For each (gpu, doorbell_slot)
+// the SDK keeps a time-ordered, non-overlapping list of OWNER WINDOWS (t_open,
+// t_close). A dispatch is registered against the window open at its enqueue; a
+// record is attributed by the hub to the registration whose window strictly
+// contains the record's START tick. The clock is read exactly twice per queue
+// lifetime (create/destroy), from that queue's own agent, never per dispatch.
 
 namespace rocprofiler
 {
@@ -47,17 +50,12 @@ namespace kfd
 {
 // Both the capture side (from a queue's doorbell pointer) and the reader side
 // (from a firmware record's doorbell_off) reduce the doorbell identity to a
-// PAGE-RELATIVE dword index, so they agree on the correlation key without needing
-// the process's absolute doorbell base (first_db_index), which neither the pointer
-// nor the record encodes. The firmware record's doorbell_off is an absolute
-// BAR dword index whose base is page-aligned, so masking to the page yields the
-// same per-queue value both sides compute.
-//
-// 4 KiB page / 4-byte dword = 1024 dword slots per page. Collisions would only
-// occur if a process's doorbells spanned more than one page (>512 queues at the
-// 8-byte doorbell stride), far beyond any real workload; a collision would cause a
-// key mismatch -> clean HSA fallback, never misattribution.
+// PAGE-RELATIVE dword index. The doorbell aperture is PAGE_SIZE-aligned and a
+// fixed 4 KiB / 1024-dword mask holds on both sides (§3.2), so the two agree
+// without the process's absolute doorbell base, which neither the pointer nor
+// the record encodes.
 constexpr uint32_t kDoorbellSlotsPerPage = 1024;
+constexpr uint64_t kDoorbellPageBytes    = static_cast<uint64_t>(kDoorbellSlotsPerPage) * 4;
 
 // Reader side: absolute record doorbell_off -> page-relative slot index.
 inline uint32_t
@@ -67,22 +65,59 @@ doorbell_off_to_page_slot(uint32_t record_doorbell_off)
 }
 
 // Capture side: a queue's hardware doorbell pointer -> page-relative slot index.
-// The pointer's offset within its page, in dwords (>>2): GFX12 dispatch-log
+// The pointer's offset within its 4 KiB page, in dwords (>>2): GFX12 dispatch-log
 // records store a dword index, and adjacent 8-byte doorbells are 2 dwords apart.
 inline uint32_t
-doorbell_ptr_to_page_slot(uint64_t hardware_doorbell_ptr, uint64_t page_size)
+doorbell_ptr_to_page_slot(uint64_t hardware_doorbell_ptr)
 {
-    return static_cast<uint32_t>((hardware_doorbell_ptr & (page_size - 1)) >> 2);
+    return static_cast<uint32_t>((hardware_doorbell_ptr & (kDoorbellPageBytes - 1)) >> 2);
 }
-// Snapshot of a queue's doorbell identity, valid at the moment
-// bind_and_resolve() was called. Captured into packet_data_t at enqueue time so
-// the completion path uses a stable key.
-struct queue_doorbell_entry
+
+// t_close sentinel: the window is still live.
+constexpr uint64_t kWindowOpen = UINT64_MAX;
+
+// One owner of a (gpu, slot) over a time interval (§1.1(a)). Immutable except for
+// two write-once atomics plus one plain field, each written by exactly one thread
+// at one point in the object's life: t_close and gc_deadline_ns by the destroying
+// thread, superseded by the next creating thread under the map write lock.
+struct owner_window
 {
-    uint32_t doorbell_off = 0;
-    uint32_t generation   = 0;
-    uint32_t gpu_id       = 0;
+    uint32_t              slot        = 0;      // page-relative doorbell dword index
+    bool                  first_owner = false;  // this slot had no prior owner, ever
+    uint64_t              t_open      = 0;      // agent GPU tick, immutable after construction
+    std::atomic<uint64_t> t_close     = {kWindowOpen};  // written once, by the destroy path
+    std::atomic<bool>     superseded  = {false};        // a later window opened on this slot
+    // steady ns; 0 while open. Deliberately PLAIN: the destroy thread writes it
+    // BEFORE the release store of t_close, and the GC reads it only after an
+    // acquire load of t_close that observed a real value, so that pair already
+    // publishes it (§1.1(a)).
+    uint64_t gc_deadline_ns = 0;
 };
+using window_ptr = std::shared_ptr<owner_window>;
+
+struct open_result
+{
+    window_ptr w         = {};
+    bool       overlapped = false;  // two live owners on one slot (§1.5.1)
+};
+
+// The process-wide signal-less disable latch (§1.1(b) part 1). Header-only inline
+// static so it is one instance across every TU with no link dependency. Set by
+// signal_less_disable_permanently() on a doorbell-capture failure or an attach
+// registration -- an owner this process never windowed exists, so first_owner can
+// no longer be trusted. resolve()/open_window() then return nothing everywhere.
+inline std::atomic<bool>&
+signal_less_disable_latch()
+{
+    static std::atomic<bool> _v{false};
+    return _v;
+}
+
+inline bool
+signal_less_disabled()
+{
+    return signal_less_disable_latch().load(std::memory_order_acquire);
+}
 
 class DoorbellMap
 {
@@ -95,37 +130,35 @@ public:
     DoorbellMap& operator=(const DoorbellMap&) = delete;
     DoorbellMap& operator=(DoorbellMap&&) noexcept = delete;
 
-    // Hot-path helper for the per-dispatch capture sites. Returns the queue's
-    // doorbell identity (doorbell_off + generation), binding it the first time
-    // this (queue_id, doorbell_off) pair is seen. Steady state is a single read
-    // lock; the (comparatively rare) first dispatch per queue, or a rebind after
-    // doorbell reuse, takes the write lock to bind. Destroying a queue erases its
-    // binding, so a queue that reuses the doorbell takes the bind path and picks
-    // up the bumped generation.
-    queue_doorbell_entry bind_and_resolve(uint32_t               gpu_id,
-                                          rocprofiler_queue_id_t queue_id,
-                                          uint32_t               doorbell_off);
+    // Queue create: open a window on (gpu, slot). `tick_sample` is read by the
+    // caller BEFORE this call, from that queue's agent. Under the write lock:
+    // supersede the previous window and floor t_open at its t_close (INV-W's max),
+    // or report `overlapped` if the previous owner is still live (§1.5.1).
+    open_result open_window(uint32_t               gpu_id,
+                            rocprofiler_queue_id_t queue_id,
+                            uint32_t               slot,
+                            uint64_t               tick_sample);
 
-    // Current generation for a doorbell_off (0 if never seen).
-    uint32_t get_generation(uint32_t gpu_id, uint32_t doorbell_off) const;
+    // Enqueue: a pure read-lock lookup of the window open for this queue, plus the
+    // process-wide disable-latch check (one atomic load, no lock). No clock, no
+    // bind -- the enqueue path never takes the write lock again.
+    std::optional<window_ptr> resolve(uint32_t gpu_id, rocprofiler_queue_id_t queue_id);
 
-    // A queue was destroyed: drop its mappings and bump the doorbell generation
-    // so future records are not misattributed.
-    void on_queue_destroyed(rocprofiler_queue_id_t queue_id);
+    // Queue destroy: stamp t_close and the GC deadline (release), so any thread
+    // that observes the closed window also observes its deadline. Returns the
+    // window, or nullptr when the queue never opened one (SDMA, clock/capture
+    // failure, attach, overlap-poisoned slot).
+    window_ptr close_window(rocprofiler_queue_id_t queue_id,
+                            uint64_t               tick_sample,
+                            uint64_t               gc_deadline_ns);
 
 private:
     struct map_data
     {
-        std::unordered_map<uint64_t /*queue handle*/, queue_doorbell_entry> by_queue;
-        // Keyed by (gpu_id, doorbell_off): slot numbers repeat across GPUs.
-        std::map<std::pair<uint32_t, uint32_t>, uint32_t /*generation*/> generations;
+        std::unordered_map<uint64_t /*queue handle*/, window_ptr>       by_queue;
+        // Keyed by (gpu_id, doorbell_slot); time-ordered, pruned in open_window.
+        std::map<std::pair<uint32_t, uint32_t>, std::vector<window_ptr>> by_slot;
     };
-
-    // Shared bind logic; caller holds the write lock. Returns the bound entry.
-    static queue_doorbell_entry bind_locked(map_data&              data,
-                                            uint32_t               gpu_id,
-                                            rocprofiler_queue_id_t queue_id,
-                                            uint32_t               doorbell_off);
 
     common::Synchronized<map_data> m_data = {};
 };

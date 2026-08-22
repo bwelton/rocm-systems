@@ -44,22 +44,25 @@ steady_now_ns()
         duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count());
 }
 
-// Every field is snapshotted at enqueue time so completion-time lookup cannot
-// race with queue destroy/recreate.
+// The identity a firmware record can reconstruct: (page-relative doorbell slot,
+// low-32 dispatch index, GPU). The owning owner_window is carried BESIDE the key
+// (on the registration and the hub entry), never in it, because a record cannot
+// reconstruct a window -- time-as-generation resolves the window from the START
+// tick (§1.1(c), §1.4). `generation` is deleted: recycled-doorbell collisions are
+// now representable (the hub's multimap) and resolved by window containment.
 struct correlation_key
 {
     uint32_t doorbell_off       = 0;
     uint32_t dispatch_idx_low32 = 0;
-    uint32_t generation         = 0;
     // Doorbell slots and dispatch indices are per-GPU and both restart from low
     // values, so without this a record from one GPU can match a dispatch on
-    // another. Last field so three-field construction still means "GPU 0".
+    // another. No cross-agent tick comparison ever happens (§0.2).
     uint32_t gpu_id = 0;
 
     bool operator==(const correlation_key& rhs) const
     {
         return doorbell_off == rhs.doorbell_off && dispatch_idx_low32 == rhs.dispatch_idx_low32 &&
-               generation == rhs.generation && gpu_id == rhs.gpu_id;
+               gpu_id == rhs.gpu_id;
     }
 
     bool operator!=(const correlation_key& rhs) const { return !(*this == rhs); }
@@ -91,7 +94,6 @@ struct correlation_key_hash
         };
         size_t seed = std::hash<uint32_t>{}(key.doorbell_off);
         seed        = mix(seed, key.dispatch_idx_low32);
-        seed        = mix(seed, key.generation);
         seed        = mix(seed, key.gpu_id);
         return seed;
     }

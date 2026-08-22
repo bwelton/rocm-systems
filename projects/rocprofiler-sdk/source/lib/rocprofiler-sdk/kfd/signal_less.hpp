@@ -83,18 +83,25 @@ add_live_queue(uint64_t queue_token, uint32_t gpu_id, std::optional<uint32_t> do
 void
 remove_live_queue(uint64_t queue_token);
 
-// Generation/reuse closure on destroy, step 1 of 2: stop new reservations on the
-// slot, before the caller fences the queue's gate_lock. Takes and RELEASES the
-// hub lock -- the enqueue path holds gate_lock while taking the hub lock, so
-// holding it across the fence would invert that order and deadlock.
+// Poison a (gpu, slot): leak+ledger its pending entries and refuse every future
+// registration on it, permanently. One tail for the four structural poisons --
+// window overlap, registry collision, truncated close, clock failure (§1.5.1,
+// §1.5.3). Must be called with NO hub/registry lock held.
 void
-begin_close_signal_less_queue(uint64_t queue_token);
+poison_slot(uint32_t gpu_id, uint32_t doorbell_slot);
 
-// Step 2, after the fence: strand whatever is still pending (no record, no
-// retire) and quarantine the slot permanently, so a queue that reuses the
-// doorbell is signal-path-only. Must be called with NO lock held.
+// The process has a doorbell owner it never windowed (capture failure, or an
+// attach registration), so first_owner can no longer be trusted anywhere.
+// Latches signal-less off process-wide (§1.1(b)): sets the sticky disable latch
+// so resolve()/open_window() refuse everywhere, then drains and ledgers every
+// entry the hub already holds while it is still live. Must hold NO lock.
 void
-finish_close_signal_less_queue(uint64_t queue_token);
+signal_less_disable_permanently();
+
+// The per-close hardware-drain budget (ROCPROFILER_KFD_DISPATCH_LOG_CLOSE_DRAIN_MS,
+// 250 ms). Doubles as the closed-window GC grace (§1.6.2). The only close knob.
+uint64_t
+close_drain_budget_ns();
 
 // Bridge to the HSA interposition layer, defined in queue_interposition.cpp.
 // Everything in this file is linked into the same object library, so these are

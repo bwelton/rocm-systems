@@ -166,6 +166,15 @@ struct pair_state
     {
         uint64_t start_ticks = 0;  // GPU ticks from the dispatch_start record
         uint64_t seen_at_ns  = 0;  // host clock when recorded, for aging
+        // Number of outstanding STARTs sharing this raw key (>1 once a duplicate
+        // arrives). `ambiguous` latches when a second outstanding START appears:
+        // the raw key (doorbell_off, dispatch_id) carries no window, so a
+        // recycled doorbell or a low-32 wrap makes it impossible to say which
+        // dispatch an EOP belongs to. Once ambiguous, every EOP on the key is
+        // dropped at this layer until `outstanding` drains to 0 or the key ages
+        // out -- never forwarded as start-unknown (the hub cannot refuse it).
+        uint32_t outstanding = 0;
+        bool     ambiguous   = false;
     };
     // dispatch_start records awaiting their matching eop, keyed by
     // (doorbell_off << 32 | dispatch_id).
@@ -177,7 +186,8 @@ struct pair_state
     // emitting STARTs, which is a different bug from a pairing mismatch.
     uint64_t starts_seen        = 0;
     uint64_t eops_seen          = 0;
-    uint64_t starts_overwritten = 0;  // a START replaced a retained START on the same key
+    uint64_t starts_overwritten = 0;  // a second START arrived on a retained key
+    uint64_t ambiguous_pairs    = 0;  // EOPs dropped because their raw key was ambiguous
 
     // Drop retained starts belonging to a page-relative doorbell slot whose queue
     // was destroyed, so a stale start cannot pair with a record from whatever
@@ -337,35 +347,61 @@ pair_records(const copied_record* records,
             if(rec.record_type == kRecStart)
             {
                 ++state.starts_seen;
-                // dispatch_id is only low-32, so a key can recur.
-                if(state.pending_starts.count(key) != 0) ++state.starts_overwritten;
-                state.pending_starts[key] = pair_state::pending_start{ts, now_ns};
+                // dispatch_id is only low-32, so a raw key can recur. A second
+                // outstanding START on one key makes it AMBIGUOUS: keep the first
+                // START's ticks and age unchanged (so an unpairable key still
+                // ages out -- refreshing seen_at_ns would make it permanent) and
+                // count another outstanding. try_emplace, not [], so the first
+                // START's fields survive the duplicate.
+                auto [it, ins] = state.pending_starts.try_emplace(
+                    key, pair_state::pending_start{ts, now_ns, 1, false});
+                if(!ins)
+                {
+                    ++state.starts_overwritten;
+                    it->second.ambiguous = true;
+                    ++it->second.outstanding;
+                }
                 continue;
             }
             if(rec.record_type != kRecEop) continue;
             ++state.eops_seen;
 
-            auto out         = drained_record{};
-            out.doorbell_off = rec.doorbell_off;
-            out.dispatch_id  = rec.dispatch_id;
-            out.end_ticks    = ts;
-            out.loss_free    = records[i].loss_free;
-
             auto it = state.pending_starts.find(key);
-            if(it != state.pending_starts.end())
-            {
-                out.start_ticks = it->second.start_ticks;
-                out.start_known = true;
-                state.pending_starts.erase(it);
-                ++seen;
-            }
-            else
+            if(it == state.pending_starts.end())
             {
                 // The START was lost (shape ii): the EOP still proves the kernel
                 // finished, it just carries no interval.
                 ++state.unmatched_eops;
+                auto out         = drained_record{};
+                out.doorbell_off = rec.doorbell_off;
+                out.dispatch_id  = rec.dispatch_id;
+                out.end_ticks    = ts;
+                out.loss_free    = records[i].loss_free;
+                out.start_known  = false;
+                on_record(out);
             }
-            on_record(out);
+            else if(it->second.ambiguous)
+            {
+                // Cannot say which dispatch this EOP belongs to. Drop it HERE --
+                // forwarding it start-unknown would let the hub complete the
+                // wrong dispatch (the same-window low-32-wrap shape). The key
+                // stays unpairable until every outstanding START is consumed.
+                ++state.ambiguous_pairs;
+                if(--it->second.outstanding == 0) state.pending_starts.erase(it);
+            }
+            else
+            {
+                auto out         = drained_record{};
+                out.doorbell_off = rec.doorbell_off;
+                out.dispatch_id  = rec.dispatch_id;
+                out.end_ticks    = ts;
+                out.loss_free    = records[i].loss_free;
+                out.start_ticks  = it->second.start_ticks;
+                out.start_known  = true;
+                state.pending_starts.erase(it);
+                ++seen;
+                on_record(out);
+            }
         }
     return seen;
 }

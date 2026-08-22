@@ -545,39 +545,47 @@ session_has_pending(const dlog_session& s)
     return false;
 }
 
-// STAGE 2, processor thread: pairs start/eop, resolves the generation, drives
-// the hub. All the lock-taking work lives here, off the ring-reading path. It
-// runs no client callback itself; hand_off_proven() submits to the task group.
+// STAGE 2, processor thread: pairs start/eop and drives the hub's time-as-
+// generation resolution (§1.3 Path 3). All the lock-taking work lives here, off
+// the ring-reading path. It runs no client callback itself; hand_off_proven()
+// submits to the task group. Exactly one hub lock per record, no map, no clock.
 uint64_t
 process_batch(processor_state& proc, const record_batch& batch)
 {
     const uint32_t _gpu     = batch.gpu_id;
     auto&          _pairing = proc.for_gpu(_gpu);
 
-    return pair_records(batch.records.data(),
-                        batch.records.size(),
-                        _pairing,
-                        batch.now_ns,
-                        [_gpu](const drained_record& rec) {
-                            uint32_t slot = doorbell_off_to_page_slot(rec.doorbell_off);
-                            uint32_t gen  = doorbell_map().get_generation(_gpu, slot);
-                            // gpu_id stamped from the ring this record came from: a record can
-                            // only ever match a dispatch enqueued on the same GPU.
-                            auto key = correlation_key{slot, rec.dispatch_id, gen, _gpu};
+    return pair_records(
+        batch.records.data(),
+        batch.records.size(),
+        _pairing,
+        batch.now_ns,
+        [_gpu](const drained_record& rec) {
+            // A torn record's doorbell_off/dispatch_id/tick are all suspect, so it
+            // must never resolve a window (§3.1(b)); drop it here, which is what
+            // the deleted drain_loss_free hub parameter used to refuse.
+            if(!rec.loss_free)
+            {
+                note_signal_less(signal_less_counter::eop_unmatched);
+                return;
+            }
+            // gpu_id stamped from the ring this record came from: a record can only
+            // ever match a dispatch enqueued on the same GPU (§0.2). No generation.
+            auto key =
+                correlation_key{doorbell_off_to_page_slot(rec.doorbell_off), rec.dispatch_id, _gpu};
+            auto _start =
+                rec.start_known ? std::optional<uint64_t>{rec.start_ticks} : std::nullopt;
 
-                            // Signal-less: this EOP IS the completion event.
-                            if(rec.start_known)
-                                signal_less_hub().record_kernel_start(key, rec.start_ticks);
-                            auto _proven = signal_less_hub().record_kernel_end(
-                                key, rec.end_ticks, rec.loss_free);
-                            if(_proven)
-                            {
-                                note_signal_less(signal_less_counter::eop_proven);
-                                hand_off_proven(std::move(*_proven));
-                                return;
-                            }
-                            note_signal_less(signal_less_counter::eop_unmatched);
-                        });
+            // Signal-less: this EOP IS the completion event. The hub selects the
+            // entry whose window contains the START tick (§1.4).
+            if(auto _proven = signal_less_hub().record_kernel_end(key, _start, rec.end_ticks))
+            {
+                note_signal_less(signal_less_counter::eop_proven);
+                hand_off_proven(std::move(*_proven));
+                return;
+            }
+            note_signal_less(signal_less_counter::eop_unmatched);
+        });
 }
 
 // Two distinct conditions, reported separately so a growing processor backlog is
@@ -735,9 +743,23 @@ processor_loop()
     auto  proc = processor_state{};
 
     uint64_t last_evict_ns = common::timestamp_ns();
+    uint64_t last_gc_ns     = common::timestamp_ns();
 
     while(true)
     {
+        // §1.6.2: GC closed-window entries on the periodic tick, ABOVE the
+        // pipe-empty continue -- an idle GPU (a queue destroyed after its work
+        // finished, the dominant case) never delivers another batch, so a GC placed
+        // after process_batch would never run and the close_grace_ns bound would be
+        // vacuous. Leaked payloads are ledgered; dropping them here is off the lock.
+        const uint64_t _gc_now = common::timestamp_ns();
+        if(_gc_now - last_gc_ns >= kProcessorEvictIntervalNs)
+        {
+            last_gc_ns = _gc_now;
+            auto _gc   = signal_less_hub().gc_closed_windows(steady_now_ns());
+            if(_gc.second.dispatches > 0) note_signal_less_losses();
+        }
+
         auto* _batch = st.pipe.peek();
         if(!_batch)
         {

@@ -38,17 +38,19 @@ qid(uint64_t h)
 
 TEST(correlation_key, equality_hash_and_per_gpu_scoping)
 {
+    // (doorbell_off, dispatch_idx_low32, gpu_id) -- `generation` is deleted; a
+    // recycled doorbell is now a distinct window carried beside the key, not a key
+    // field (§1.1(c)).
     auto a = correlation_key{7, 100, 0};
-    auto c = correlation_key{7, 100, 1};  // different generation
     EXPECT_EQ(a, (correlation_key{7, 100, 0}));
-    EXPECT_NE(a, c);
     EXPECT_EQ(correlation_key_hash{}(a), correlation_key_hash{}(correlation_key{7, 100, 0}));
-    // GPU id scopes the key; three-field construction still means GPU 0.
-    auto on_gpu0 = correlation_key{7, 100, 0, /*gpu_id=*/0};
-    auto on_gpu1 = correlation_key{7, 100, 0, /*gpu_id=*/1};
-    EXPECT_NE(on_gpu0, on_gpu1) << "identical slot/index/generation on two GPUs must not be equal";
-    EXPECT_EQ(on_gpu0, (correlation_key{7, 100, 0, 0}));
-    EXPECT_EQ((correlation_key{7, 100, 0}), on_gpu0);
+    // GPU id scopes the key; two records with the same slot/index on two GPUs must
+    // never be equal (no cross-agent tick comparison, §0.2).
+    auto on_gpu0 = correlation_key{7, 100, 0};
+    auto on_gpu1 = correlation_key{7, 100, 1};
+    EXPECT_NE(on_gpu0, on_gpu1) << "identical slot/index on two GPUs must not be equal";
+    EXPECT_NE(a, (correlation_key{8, 100, 0})) << "different slot";
+    EXPECT_NE(a, (correlation_key{7, 101, 0})) << "different dispatch index";
 }
 // KFD-result-vs-HSA-fallback decision in get_dispatch_time; a converted end may
 // land within kKfdFutureSlackNs past now, beyond that is rejected.
@@ -76,73 +78,82 @@ TEST(kfd_time_is_sane, dispatch_window_and_conversion_slack)
     for(const auto& tc : rows)
         EXPECT_EQ(kfd_time_is_sane(tc.start, tc.end, tc.enqueue, tc.now), tc.expect) << tc.label;
 }
-// Generation bumping on reuse/destroy, degenerate sharing, and page-relative slot helpers.
-TEST(DoorbellMap, generation_bind_resolve_and_slot_helpers)
+// Time-as-generation window bookkeeping: open/resolve/close, INV-W's max, the
+// overlap verdict, first_owner, the disable latch, and the page-slot helpers
+// (§5.2, T-U2).
+TEST(DoorbellMap, window_open_resolve_close_and_slot_helpers)
 {
-    {  // unknown destroy is a no-op; reuse then bumps gen so old records never re-attribute
-        auto m = DoorbellMap{};
-        m.on_queue_destroyed(qid(123));
-        EXPECT_EQ(m.get_generation(0, 7), 0u) << "unknown destroy noop";
-        m.bind_and_resolve(0, qid(42), 7);
-        m.on_queue_destroyed(qid(42));
-        EXPECT_EQ(m.get_generation(0, 7), 1u) << "destroy bumps generation";
-        auto e = m.bind_and_resolve(0, qid(43), 7);
-        EXPECT_EQ(e.doorbell_off, 7u) << "reuse doorbell_off";
-        EXPECT_EQ(e.generation, 1u) << "reuse carries bumped gen";
-    }
-    {  // two queues share a doorbell without a destroy: generation unchanged
-        auto m = DoorbellMap{};
-        EXPECT_EQ(m.bind_and_resolve(0, qid(42), 7).doorbell_off, 7u) << "same doorbell a";
-        EXPECT_EQ(m.bind_and_resolve(0, qid(43), 7).doorbell_off, 7u) << "same doorbell b";
-        EXPECT_EQ(m.get_generation(0, 7), 0u) << "no destroy -> gen unchanged";
-    }
-    {  // capture (pointer) and reader (record) reduce to the same page slot
-        constexpr uint64_t kPage = 4096;
-        EXPECT_EQ(doorbell_off_to_page_slot(4100u), 4u) << "reader slot 4";
-        EXPECT_EQ(doorbell_off_to_page_slot(4104u), 8u) << "reader slot 8";
-        EXPECT_EQ(doorbell_ptr_to_page_slot(0x7f0000004010ull, kPage), 4u) << "capture slot 4";
-        EXPECT_EQ(doorbell_ptr_to_page_slot(0x7f0000004020ull, kPage), 8u) << "capture slot 8";
-        EXPECT_EQ(doorbell_off_to_page_slot(4100u),
-                  doorbell_ptr_to_page_slot(0x7f0000004010ull, kPage))
-            << "both sides agree";
-    }
-    {  // first call binds, later calls cache without changing state
+    signal_less_disable_latch().store(false);  // shared process latch; start clean
+
+    {  // T-U2a INV-W max: open(100)/close(200)/open(50) -> W2.t_open == 200
         auto m  = DoorbellMap{};
-        auto e1 = m.bind_and_resolve(0, qid(42), 4u);
-        EXPECT_EQ(e1.doorbell_off, 4u) << "bind off";
-        EXPECT_EQ(e1.generation, 0u) << "bind gen";
-        auto e2 = m.bind_and_resolve(0, qid(42), 4u);
-        EXPECT_EQ(e2.doorbell_off, 4u) << "cache off";
-        EXPECT_EQ(e2.generation, 0u) << "cache gen";
+        auto o1 = m.open_window(0, qid(1), 5, 100);
+        ASSERT_TRUE(o1.w);
+        EXPECT_FALSE(o1.overlapped);
+        EXPECT_EQ(o1.w->t_open, 100u);
+        EXPECT_TRUE(o1.w->first_owner) << "first ever owner of this slot";
+        m.close_window(qid(1), 200, 0);
+        auto o2 = m.open_window(0, qid(2), 5, 50);  // sample 50 < prev t_close 200
+        ASSERT_TRUE(o2.w);
+        EXPECT_EQ(o2.w->t_open, 200u) << "t_open = max(sample, prev.t_close)";
+        EXPECT_FALSE(o2.w->first_owner) << "slot had a prior owner";
     }
-    {  // after reuse, slow (write-lock) then fast (read-lock) resolves report bumped gen 1
+    {  // T-U2b overlap: two live owners on one slot -> overlapped, no window opened
+        auto m  = DoorbellMap{};
+        auto o1 = m.open_window(0, qid(1), 5, 100);
+        ASSERT_TRUE(o1.w);
+        auto o2 = m.open_window(0, qid(2), 5, 150);  // q1 still live
+        EXPECT_TRUE(o2.overlapped);
+        EXPECT_FALSE(o2.w) << "overlap opens nothing";
+        EXPECT_FALSE(m.resolve(0, qid(2)).has_value()) << "no window for the overlapping queue";
+    }
+    {  // resolve returns the live window object; close removes it; unknown -> nullopt
         auto m = DoorbellMap{};
-        m.bind_and_resolve(0, qid(1), 4u);
-        m.on_queue_destroyed(qid(1));
-        auto e = m.bind_and_resolve(0, qid(2), 4u);
-        EXPECT_EQ(e.doorbell_off, 4u) << "rebind off";
-        EXPECT_EQ(e.generation, 1u) << "rebind slow-path gen";
-        auto f = m.bind_and_resolve(0, qid(2), 4u);
-        EXPECT_EQ(f.doorbell_off, 4u) << "fast off";
-        EXPECT_EQ(f.generation, 1u) << "fast-path gen not stale";
+        EXPECT_FALSE(m.resolve(0, qid(9)).has_value());
+        auto o = m.open_window(0, qid(9), 4, 100);
+        auto r = m.resolve(0, qid(9));
+        ASSERT_TRUE(r.has_value());
+        EXPECT_EQ((*r)->slot, 4u);
+        EXPECT_EQ((*r).get(), o.w.get()) << "resolve returns the same window object";
+        auto w = m.close_window(qid(9), 200, 0);
+        ASSERT_TRUE(w);
+        EXPECT_EQ(w->t_close.load(), 200u);
+        EXPECT_FALSE(m.resolve(0, qid(9)).has_value()) << "closed -> no resolve";
+        EXPECT_FALSE(m.close_window(qid(9), 300, 0)) << "double close -> nullptr";
+        EXPECT_FALSE(m.close_window(qid(404), 1, 0)) << "never-opened -> nullptr";
     }
-    {  // migration is an upsert: same queue -> new doorbell resolves to the new slot
+    {  // T-U2f first_owner is live.empty(): after many reuses it is false; the
+       // predecessor is superseded before the successor opens
         auto m = DoorbellMap{};
-        EXPECT_EQ(m.bind_and_resolve(0, qid(7), 4u).doorbell_off, 4u) << "migrate before";
-        EXPECT_EQ(m.bind_and_resolve(0, qid(7), 8u).doorbell_off, 8u) << "migrate after";
+        for(int i = 1; i <= 4; ++i)
+        {
+            auto o = m.open_window(0, qid(i), 5, static_cast<uint64_t>(i) * 100);
+            ASSERT_TRUE(o.w);
+            m.close_window(qid(i), static_cast<uint64_t>(i) * 100 + 50, 0);
+        }
+        auto o = m.open_window(0, qid(99), 5, 1000);
+        ASSERT_TRUE(o.w);
+        EXPECT_FALSE(o.w->first_owner) << "slot has had prior owners";
     }
-    {  // slot numbers repeat across GPUs, so generations are per-GPU
-        auto m       = DoorbellMap{};
-        auto on_gpu0 = m.bind_and_resolve(/*gpu_id=*/0, qid(1), /*doorbell_off=*/7);
-        auto on_gpu1 = m.bind_and_resolve(/*gpu_id=*/1, qid(2), /*doorbell_off=*/7);
-        EXPECT_EQ(on_gpu0.generation, 0u) << "gpu0 gen";
-        EXPECT_EQ(on_gpu1.generation, 0u) << "gpu1 gen";
-        EXPECT_EQ(on_gpu0.gpu_id, 0u) << "gpu0 id";
-        EXPECT_EQ(on_gpu1.gpu_id, 1u) << "gpu1 id";
-        m.on_queue_destroyed(qid(1));
-        EXPECT_EQ(m.get_generation(0, 7), 1u) << "gpu0 slot bumped";
-        EXPECT_EQ(m.get_generation(1, 7), 0u) << "another GPU's slot must be untouched";
-        EXPECT_EQ(m.bind_and_resolve(1, qid(2), 7).generation, 0u) << "gpu1 keeps own gen";
-        EXPECT_EQ(m.bind_and_resolve(0, qid(3), 7).generation, 1u) << "gpu0 reuse bumped";
+    {  // T-U2c page geometry: capture and reader agree on the fixed 4 KiB/1024 mask,
+       // now with no page_size parameter, on both 4 KiB and 64 KiB-page hosts (§3.2)
+        EXPECT_EQ(doorbell_off_to_page_slot(4100u), 4u);
+        EXPECT_EQ(doorbell_off_to_page_slot(4104u), 8u);
+        EXPECT_EQ(doorbell_ptr_to_page_slot(0x7f0000004010ull), 4u);
+        EXPECT_EQ(doorbell_ptr_to_page_slot(0x7f0000004020ull), 8u);
+        EXPECT_EQ(doorbell_off_to_page_slot(4100u), doorbell_ptr_to_page_slot(0x7f0000004010ull));
+        EXPECT_EQ(doorbell_ptr_to_page_slot(0x7f0000104010ull), 4u)
+            << "64 KiB-page offset still masks to the same 4 KiB slot";
+    }
+    {  // §1.1(b): the process-wide disable latch makes resolve() and open_window()
+       // return nothing everywhere
+        auto m = DoorbellMap{};
+        m.open_window(0, qid(1), 5, 100);
+        ASSERT_TRUE(m.resolve(0, qid(1)).has_value());
+        signal_less_disable_latch().store(true);
+        EXPECT_FALSE(m.resolve(0, qid(1)).has_value()) << "disabled -> resolve refuses";
+        auto o = m.open_window(0, qid(2), 6, 100);
+        EXPECT_FALSE(o.w) << "disabled -> open_window opens nothing";
+        signal_less_disable_latch().store(false);  // reset for other tests
     }
 }

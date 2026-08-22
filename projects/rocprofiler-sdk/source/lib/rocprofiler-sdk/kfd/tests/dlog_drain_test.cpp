@@ -607,6 +607,104 @@ TEST(dlog_drain, pairing_census_counts_starts_eops_and_overwrites)
     EXPECT_EQ(e.st.pairing.pending_starts.size(), 1u);  // id 7 still waiting
 }
 
+// Tier A (§1.7 / T4d, the headline): a second outstanding START on one raw key
+// makes it AMBIGUOUS; every EOP on the key is then dropped AT THIS LAYER, never
+// paired and never forwarded start-unknown. Falsifies the old unconditional
+// overwrite, which paired E(300) with S(250) -- a wrong-dispatch emission with
+// no overrun and no torn record.
+TEST(dlog_drain, same_key_ambiguity_drops_both_eops)
+{
+    const uint32_t db = 4100;
+    env            e(1, 2048);
+    e.ring.put(0, 0, kRecStart, 7, db, 100);
+    e.ring.put(0, 1, kRecStart, 7, db, 250);  // duplicate raw key -> ambiguous
+    e.ring.put(0, 2, kRecEop, 7, db, 300);
+    e.ring.put(0, 3, kRecEop, 7, db, 400);
+    e.ring.wptr[0] = 4;
+    EXPECT_EQ(e.drain(), 0u);
+    EXPECT_TRUE(e.rec.pairs.empty());               // neither EOP paired
+    EXPECT_TRUE(e.rec.eops_without_start.empty());  // neither forwarded start-unknown
+    EXPECT_EQ(e.st.pairing.starts_overwritten, 1u);
+    EXPECT_EQ(e.st.pairing.ambiguous_pairs, 2u);
+    EXPECT_TRUE(e.st.pairing.pending_starts.empty());  // outstanding drained to 0
+}
+
+// Tier A (§1.7 / T4d(i)): ambiguity is sticky for the whole burst -- three STARTs
+// on one key and two EOPs must emit nothing; the key stays unpairable until
+// outstanding drains.
+TEST(dlog_drain, same_key_ambiguity_is_sticky)
+{
+    const uint32_t db = 4100;
+    env            e(1, 2048);
+    e.ring.put(0, 0, kRecStart, 7, db, 100);
+    e.ring.put(0, 1, kRecStart, 7, db, 250);
+    e.ring.put(0, 2, kRecEop, 7, db, 300);
+    e.ring.put(0, 3, kRecStart, 7, db, 500);
+    e.ring.put(0, 4, kRecEop, 7, db, 600);
+    e.ring.wptr[0] = 5;
+    EXPECT_EQ(e.drain(), 0u);
+    EXPECT_TRUE(e.rec.pairs.empty());
+    EXPECT_TRUE(e.rec.eops_without_start.empty());
+    EXPECT_EQ(e.st.pairing.starts_overwritten, 2u);
+    EXPECT_EQ(e.st.pairing.ambiguous_pairs, 2u);
+    EXPECT_EQ(e.st.pairing.pending_starts.size(), 1u);  // outstanding still 1
+}
+
+// Tier A (§1.7 / R1b): a recycle whose new START arrives while the old START is
+// still retained (across batches) marks the key ambiguous BEFORE any EOP binds,
+// so E_old cannot steal S_new. Both EOPs dropped, never forwarded.
+TEST(dlog_drain, retained_start_recycle_is_ambiguous_across_batches)
+{
+    const uint32_t db = 4100;
+    env            e(1, 2048);
+    e.ring.put(0, 0, kRecStart, 7, db, 100);
+    e.ring.wptr[0] = 1;
+    EXPECT_EQ(e.drain(), 0u);
+    ASSERT_EQ(e.st.pairing.pending_starts.size(), 1u);
+    e.rec = recorder{};
+    e.ring.put(0, 1, kRecStart, 7, db, 250);
+    e.ring.put(0, 2, kRecEop, 7, db, 300);
+    e.ring.put(0, 3, kRecEop, 7, db, 400);
+    e.ring.wptr[0] = 4;
+    EXPECT_EQ(e.drain(), 0u);
+    EXPECT_TRUE(e.rec.pairs.empty());
+    EXPECT_TRUE(e.rec.eops_without_start.empty());
+    EXPECT_EQ(e.st.pairing.ambiguous_pairs, 2u);
+    EXPECT_TRUE(e.st.pairing.pending_starts.empty());
+}
+
+// Tier A (§1.7 / T4d(iii)): a duplicate START must NOT refresh the key's
+// seen_at_ns, or an unpairable ambiguous key would never age out. It ages from
+// the FIRST START.
+TEST(dlog_drain, ambiguous_key_ages_from_first_start)
+{
+    pair_state st;
+    auto       make_start = [](uint32_t db, uint32_t id, uint64_t ts) {
+        copied_record cr{};
+        cr.rec.ts_lo        = static_cast<uint32_t>(ts & 0xFFFFFFFFu);
+        cr.rec.ts_hi        = static_cast<uint32_t>(ts >> 32);
+        cr.rec.record_type  = kRecStart;
+        cr.rec.dispatch_id  = id;
+        cr.rec.doorbell_off = db;
+        cr.loss_free        = true;
+        return cr;
+    };
+    auto           nop = [](const drained_record&) {};
+    const uint32_t db  = 4100;
+    // first START at now=0; two duplicates at 1000 and 2000 make the key
+    // ambiguous. seen_at_ns must remain 0.
+    std::vector<copied_record> b0{make_start(db, 7, 100)};
+    pair_records(b0.data(), b0.size(), st, /*now_ns=*/0, nop);
+    std::vector<copied_record> b1{make_start(db, 7, 200)};
+    pair_records(b1.data(), b1.size(), st, /*now_ns=*/1000, nop);
+    std::vector<copied_record> b2{make_start(db, 7, 300)};
+    pair_records(b2.data(), b2.size(), st, /*now_ns=*/2000, nop);
+    ASSERT_EQ(st.pending_starts.size(), 1u);
+    EXPECT_TRUE(st.pending_starts.begin()->second.ambiguous);
+    EXPECT_EQ(st.evict_stale(/*now_ns=*/2500, /*max_age_ns=*/2000), 1u);
+    EXPECT_TRUE(st.pending_starts.empty());
+}
+
 // Queue destroy drops only the named page slot's retained starts; idempotent.
 TEST(dlog_drain, erase_slot_drops_only_that_slots_retained_starts)
 {

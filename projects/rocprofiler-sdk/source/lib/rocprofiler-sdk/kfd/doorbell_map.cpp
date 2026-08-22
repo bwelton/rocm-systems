@@ -22,76 +22,98 @@
 
 #include "lib/rocprofiler-sdk/kfd/doorbell_map.hpp"
 
+#include <algorithm>
+#include <memory>
 #include <optional>
+#include <utility>
 
 namespace rocprofiler
 {
 namespace kfd
 {
-queue_doorbell_entry
-DoorbellMap::bind_locked(map_data&              data,
-                         uint32_t               gpu_id,
+open_result
+DoorbellMap::open_window(uint32_t               gpu_id,
                          rocprofiler_queue_id_t queue_id,
-                         uint32_t               doorbell_off)
+                         uint32_t               slot,
+                         uint64_t               tick_sample)
 {
-    // Preserve an existing generation for this (gpu, doorbell); default to 0.
-    auto gen_key = std::make_pair(gpu_id, doorbell_off);
-    auto gen_it  = data.generations.find(gen_key);
-    auto gen     = (gen_it != data.generations.end()) ? gen_it->second : 0u;
+    // The process has an owner it never windowed; first_owner is untrustworthy,
+    // so open nothing anywhere for the rest of the process (§1.1(b)).
+    if(signal_less_disabled()) return open_result{};
 
-    auto entry                     = queue_doorbell_entry{doorbell_off, gen, gpu_id};
-    data.by_queue[queue_id.handle] = entry;
-    data.generations[gen_key]      = gen;
-    return entry;
+    return m_data.wlock([&](map_data& data) -> open_result {
+        auto&    live  = data.by_slot[{gpu_id, slot}];
+        uint64_t floor = 0;
+        if(!live.empty())
+        {
+            // A REFERENCE, no shared_ptr copy: a copy would hold use_count()==2
+            // across the prune and the predecessor would never be reclaimed.
+            owner_window& prev = *live.back();
+            if(prev.t_close.load(std::memory_order_acquire) == kWindowOpen)
+                return open_result{nullptr, true};  // two live owners: overlap, open nothing
+            floor = prev.t_close.load(std::memory_order_acquire);
+            prev.superseded.store(true, std::memory_order_release);
+        }
+
+        // live.empty() is exactly "this process never opened a window on this
+        // slot" and stays that way: pruning runs only after the push below.
+        const bool first_owner = live.empty();
+
+        auto w         = std::make_shared<owner_window>();
+        w->slot        = slot;
+        w->first_owner = first_owner;
+        // The max is load-bearing (INV-W): both clock reads happen outside any
+        // shared lock, so a create sample can be observed after a later-real-time
+        // destroy sample. Flooring at prev.t_close makes disjointness a property
+        // of the data, not of the thread schedule.
+        w->t_open = std::max(tick_sample, floor);
+        // prev is not touched after this point; push_back may reallocate.
+        live.push_back(w);
+        data.by_queue[queue_id.handle] = w;
+
+        // Prune closed windows nobody but this list references (their entries have
+        // been GC'd). Bounded, O(list); never reaches the just-pushed live window.
+        for(auto it = live.begin(); it != live.end();)
+        {
+            if((*it)->t_close.load(std::memory_order_acquire) != kWindowOpen &&
+               it->use_count() == 1)
+                it = live.erase(it);
+            else
+                ++it;
+        }
+
+        return open_result{std::move(w), false};
+    });
 }
 
-queue_doorbell_entry
-DoorbellMap::bind_and_resolve(uint32_t               gpu_id,
-                              rocprofiler_queue_id_t queue_id,
-                              uint32_t               doorbell_off)
+std::optional<window_ptr>
+DoorbellMap::resolve(uint32_t /*gpu_id*/, rocprofiler_queue_id_t queue_id)
 {
-    // Fast path: this queue is already bound to this exact doorbell_off. Steady
-    // state for every dispatch after the first -- a single read lock, no mutation.
-    auto fast = m_data.rlock([&](const auto& data) -> std::optional<queue_doorbell_entry> {
+    // Pure read-lock lookup plus the process-wide latch check (one atomic load,
+    // no lock). The enqueue path never takes the write lock.
+    if(signal_less_disabled()) return std::nullopt;
+    return m_data.rlock([&](const map_data& data) -> std::optional<window_ptr> {
         auto it = data.by_queue.find(queue_id.handle);
-        if(it == data.by_queue.end() || it->second.doorbell_off != doorbell_off ||
-           it->second.gpu_id != gpu_id)
-            return std::nullopt;
+        if(it == data.by_queue.end()) return std::nullopt;
         return it->second;
     });
-    if(fast) return *fast;
-
-    // Slow path: first dispatch for this queue, or a rebind after doorbell reuse.
-    return m_data.wlock(
-        [&](auto& data) { return bind_locked(data, gpu_id, queue_id, doorbell_off); });
 }
 
-uint32_t
-DoorbellMap::get_generation(uint32_t gpu_id, uint32_t doorbell_off) const
+window_ptr
+DoorbellMap::close_window(rocprofiler_queue_id_t queue_id,
+                          uint64_t               tick_sample,
+                          uint64_t               gc_deadline_ns)
 {
-    return m_data.rlock([&](const auto& data) -> uint32_t {
-        auto it = data.generations.find({gpu_id, doorbell_off});
-        return (it != data.generations.end()) ? it->second : 0u;
-    });
-}
-
-void
-DoorbellMap::on_queue_destroyed(rocprofiler_queue_id_t queue_id)
-{
-    m_data.wlock([&](auto& data) {
+    return m_data.wlock([&](map_data& data) -> window_ptr {
         auto it = data.by_queue.find(queue_id.handle);
-        if(it == data.by_queue.end()) return;
-
-        const uint32_t doorbell_off = it->second.doorbell_off;
-        const uint32_t gpu_id       = it->second.gpu_id;
-
+        if(it == data.by_queue.end()) return nullptr;  // never opened a window
+        auto w = it->second;
         data.by_queue.erase(it);
-
-        // Bump generation so records that arrive on this doorbell after the
-        // queue is gone are not paired with the destroyed queue's dispatches.
-        // Keyed per GPU: slot numbers repeat across GPUs, so a shared counter
-        // would invalidate another GPU's live dispatches on the same slot.
-        data.generations[{gpu_id, doorbell_off}] += 1;
+        // t_close is stored LAST, with release, so any thread that observes a
+        // closed window also observes its deadline (§1.1(a)).
+        w->gc_deadline_ns = gc_deadline_ns;
+        w->t_close.store(tick_sample, std::memory_order_release);
+        return w;
     });
 }
 }  // namespace kfd

@@ -206,10 +206,11 @@ Kernel dispatch timestamp source
         once a signal-less queue is destroyed its doorbell slot becomes
         signal-path-only for the remainder of the process, so a queue-churning
         workload (for example a HIP stream pool that repeatedly creates and
-        destroys queues) gradually shifts to the signal path. Second, doorbell-slot
-        uniqueness assumes a process's doorbells fit in a single 4 KiB page: with
-        more than 512 concurrent queues the slots can collide, and a colliding slot
-        silently falls back to the signal path.
+        destroys queues) gradually shifts to the signal path. Second, attribution
+        requires that no two live queues on the same GPU share a page-relative
+        doorbell slot at the same time. The doorbell allocator makes this rare, but
+        if it does occur the slot is treated as ambiguous and its dispatches fall
+        back to the signal path rather than risk a misattribution.
 
         Disabled by default. Enabling it changes when dispatch records are
         delivered relative to the application observing its own completion

@@ -34,7 +34,7 @@
 #include <unordered_map>
 #include <vector>
 
-// DoorbellMap: time-as-generation identity (DESIGN_time_as_generation.md §1.1).
+// DoorbellMap: time-as-generation identity.
 //
 // A firmware record carries no queue id, no VMID, no generation -- only a doorbell
 // slot, a low-32 dispatch id, and a GPU timestamp. For each (gpu, doorbell_slot)
@@ -50,10 +50,14 @@ namespace kfd
 {
 // Both the capture side (from a queue's doorbell pointer) and the reader side
 // (from a firmware record's doorbell_off) reduce the doorbell identity to a
-// PAGE-RELATIVE dword index. The doorbell aperture is PAGE_SIZE-aligned and a
-// fixed 4 KiB / 1024-dword mask holds on both sides (§3.2), so the two agree
-// without the process's absolute doorbell base, which neither the pointer nor
-// the record encodes.
+// PAGE-RELATIVE dword index. Correctness needs only that the two sides use the
+// SAME modulus, so it is defined once here and shared -- they cannot drift apart.
+// The value is the doorbell-page granularity (4 KiB / 1024 dwords), a fixed GPU
+// aperture-layout constant, NOT the OS page size sysconf(_SC_PAGESIZE) returns:
+// the mmap page size (used for the stream BO mapping in the reader) is a separate
+// concern and legitimately differs on a 64 KiB-page host. The reduction drops the
+// process's absolute doorbell base, which neither the pointer nor the record
+// encodes.
 constexpr uint32_t kDoorbellSlotsPerPage = 1024;
 constexpr uint64_t kDoorbellPageBytes    = static_cast<uint64_t>(kDoorbellSlotsPerPage) * 4;
 
@@ -76,7 +80,7 @@ doorbell_ptr_to_page_slot(uint64_t hardware_doorbell_ptr)
 // t_close sentinel: the window is still live.
 constexpr uint64_t kWindowOpen = UINT64_MAX;
 
-// One owner of a (gpu, slot) over a time interval (§1.1(a)). Immutable except for
+// One owner of a (gpu, slot) over a time interval. Immutable except for
 // two write-once atomics plus one plain field, each written by exactly one thread
 // at one point in the object's life: t_close and gc_deadline_ns by the destroying
 // thread, superseded by the next creating thread under the map write lock.
@@ -90,7 +94,7 @@ struct owner_window
     // steady ns; 0 while open. Deliberately PLAIN: the destroy thread writes it
     // BEFORE the release store of t_close, and the GC reads it only after an
     // acquire load of t_close that observed a real value, so that pair already
-    // publishes it (§1.1(a)).
+    // publishes it.
     uint64_t gc_deadline_ns = 0;
 };
 using window_ptr = std::shared_ptr<owner_window>;
@@ -98,10 +102,10 @@ using window_ptr = std::shared_ptr<owner_window>;
 struct open_result
 {
     window_ptr w         = {};
-    bool       overlapped = false;  // two live owners on one slot (§1.5.1)
+    bool       overlapped = false;  // two live owners on one slot
 };
 
-// The process-wide signal-less disable latch (§1.1(b) part 1). Header-only inline
+// The process-wide signal-less disable latch. Header-only inline
 // static so it is one instance across every TU with no link dependency. Set by
 // signal_less_disable_permanently() on a doorbell-capture failure or an attach
 // registration -- an owner this process never windowed exists, so first_owner can
@@ -132,8 +136,8 @@ public:
 
     // Queue create: open a window on (gpu, slot). `tick_sample` is read by the
     // caller BEFORE this call, from that queue's agent. Under the write lock:
-    // supersede the previous window and floor t_open at its t_close (INV-W's max),
-    // or report `overlapped` if the previous owner is still live (§1.5.1).
+    // supersede the previous window and floor t_open at its t_close (max),
+    // or report `overlapped` if the previous owner is still live.
     open_result open_window(uint32_t               gpu_id,
                             rocprofiler_queue_id_t queue_id,
                             uint32_t               slot,

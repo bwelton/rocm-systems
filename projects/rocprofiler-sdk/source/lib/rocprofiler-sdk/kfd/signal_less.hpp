@@ -85,21 +85,21 @@ remove_live_queue(uint64_t queue_token);
 
 // Poison a (gpu, slot): leak+ledger its pending entries and refuse every future
 // registration on it, permanently. One tail for the four structural poisons --
-// window overlap, registry collision, truncated close, clock failure (§1.5.1,
-// §1.5.3). Must be called with NO hub/registry lock held.
+// window overlap, registry collision, truncated close, clock failure.
+// Must be called with NO hub/registry lock held.
 void
 poison_slot(uint32_t gpu_id, uint32_t doorbell_slot);
 
 // The process has a doorbell owner it never windowed (capture failure, or an
 // attach registration), so first_owner can no longer be trusted anywhere.
-// Latches signal-less off process-wide (§1.1(b)): sets the sticky disable latch
+// Latches signal-less off process-wide: sets the sticky disable latch
 // so resolve()/open_window() refuse everywhere, then drains and ledgers every
 // entry the hub already holds while it is still live. Must hold NO lock.
 void
 signal_less_disable_permanently();
 
 // The per-close hardware-drain budget (ROCPROFILER_KFD_DISPATCH_LOG_CLOSE_DRAIN_MS,
-// 250 ms). Doubles as the closed-window GC grace (§1.6.2). The only close knob.
+// 250 ms). Doubles as the closed-window GC grace. The only close knob.
 uint64_t
 close_drain_budget_ns();
 

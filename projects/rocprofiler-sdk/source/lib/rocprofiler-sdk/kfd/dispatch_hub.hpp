@@ -75,7 +75,7 @@ enum class session_mode
 };
 
 // dispatches vs correlation_ids are counted separately for the loud warning,
-// because a batch shares one correlation id with one reference per dispatch (U15).
+// because a batch shares one correlation id with one reference per dispatch.
 struct loss_stats
 {
     uint64_t dispatches      = 0;
@@ -89,7 +89,7 @@ public:
     // `correlation_id` is a value, never dereferenced by the hub: it counts unique
     // ids in a loss report and populates the ledger finalize must skip. `window`
     // is the owner_window this dispatch was registered against; the resolution
-    // rule (§1.4) selects an entry by containing the record's START tick in it.
+    // rule selects an entry by containing the record's START tick in it.
     struct registration
     {
         correlation_key key            = {};
@@ -133,9 +133,9 @@ public:
         if(m_abandoned.load(std::memory_order_acquire)) return false;
 
         auto lk = std::lock_guard<std::mutex>{m_mu};
-        // §1.1(b) part 3: reject on the process-wide disable latch, checked under
+        // reject on the process-wide disable latch, checked under
         // m_mu (NOT m_mode, which is teardown-only and must keep admitting
-        // in-flight batches -- §2.3). The mutex chain makes this race-free against
+        // in-flight batches). The mutex chain makes this race-free against
         // signal_less_disable_permanently()'s drain: a batch that raced past it is
         // swept by the drain; one that acquires m_mu after it observes the latch.
         if(signal_less_disabled()) return false;
@@ -178,7 +178,7 @@ public:
 
     // --- reader side ------------------------------------------------------
 
-    // Time-as-generation resolution (§1.4). The drain already paired START<->EOP
+    // Time-as-generation resolution. The drain already paired START<->EOP
     // and hands one record here, so there is one hub call and one lock per record.
     // With a known START tick, select the entry whose window STRICTLY contains it
     // (containment applied even for a sole candidate -- a stale pending entry could
@@ -234,7 +234,7 @@ public:
 
     // --- loss side --------------------------------------------------------
 
-    // Structural-ambiguity poison ONLY (§1.5.1, §1.5.3): two live owners on one
+    // Structural-ambiguity poison ONLY: two live owners on one
     // slot, a truncated close, or a clock failure. Permanent for the process.
     std::vector<leaked> quarantine_slot(uint32_t gpu_id, uint32_t doorbell_slot)
     {
@@ -258,7 +258,7 @@ public:
         return out;
     }
 
-    // §1.6.2 deferred GC: leak+ledger every entry of a window that closed at least
+    // deferred GC: leak+ledger every entry of a window that closed at least
     // close_grace_ns ago. Called on the processor's periodic tick. Returns the
     // payloads for the caller to release OUTSIDE the lock (the hub's standing
     // contract), plus the loss stats.
@@ -291,7 +291,7 @@ public:
     }
 
     // Teardown step 5: everything still PENDING becomes LEAKED before the task
-    // group is joined and correlation ids are finalized (requirement 7, U18).
+    // group is joined and correlation ids are finalized.
     std::pair<std::vector<leaked>, loss_stats> drain_for_teardown()
     {
         if(m_abandoned.load(std::memory_order_acquire)) return {};
@@ -304,7 +304,7 @@ public:
     // --- queries ----------------------------------------------------------
 
     // correlation_id_finalize() must NOT force-retire a leaked id: its kernel may
-    // still be running. Once the ledger saturates (§3.12) this returns true
+    // still be running. Once the ledger saturates this returns true
     // unconditionally -- the conservative "do not force-retire" answer -- at O(1)
     // memory, so a pathological loss stream cannot grow the set forever.
     bool is_ledgered(uint64_t correlation_id) const
@@ -315,7 +315,7 @@ public:
         return m_ledger.count(correlation_id) != 0;
     }
 
-    // Total live PENDING entries. Introspection for the state-bound tests (T-U4);
+    // Total live PENDING entries. Introspection for the state-bound tests;
     // production reasons per-window, never per-slot, so no slot-scoped count exists.
     size_t pending_count() const
     {
@@ -363,7 +363,7 @@ private:
     using pending_entry_map = std::unordered_multimap<correlation_key, entry, correlation_key_hash>;
     using correlation_id_set = std::unordered_set<uint64_t>;
 
-    // Cap on the loss ledger (§3.12). Past it, is_ledgered() answers true always.
+    // Cap on the loss ledger. Past it, is_ledgered() answers true always.
     static constexpr size_t kLedgerCap = 1u << 20;
 
     // Caller holds m_mu. A key may be registered onto a quarantined slot never,

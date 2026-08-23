@@ -3,7 +3,16 @@
  * of include/uapi/linux/kfd_ioctl.h needed by the SDK's dispatch-log reader; keep
  * byte-accurate with the kernel header. The backing is always KFD-owned GTT
  * consumed zero-copy via RAW_MMAP, so this carries only the OPEN_STREAM request
- * and the stream-fd ioctl -- no ALLOC/MAP/REGISTER/UNREGISTER variants. */
+ * and the stream-fd ioctl -- no ALLOC/MAP/REGISTER/UNREGISTER variants.
+ *
+ * INCOMPATIBLE WITH lib/rocprofiler-sdk/details/kfd_ioctl.h. This header carries
+ * the active dispatch-log UAPI: AMDKFD_IOC_PROFILER at NR 0x28, profiler version
+ * 6, with the single DLOG/OPEN_STREAM op. It deliberately conflicts with the
+ * older details/kfd_ioctl.h (profiler version 1, AMDKFD_IOC_PROFILER at NR 0x86,
+ * no dlog ops) -- both define the same macros and structs with different values.
+ * The two must never be included in the same translation unit. Any TU that needs
+ * to see both constants at once (e.g. to static_assert their agreement) belongs
+ * in a file that includes ONLY this header; see kfd/dlog_abi.cpp. */
 #ifndef KFD_DLOG_UAPI_H
 #define KFD_DLOG_UAPI_H
 

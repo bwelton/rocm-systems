@@ -596,8 +596,8 @@ signal_less_batch_eligible(Queue*                                            que
     if(!kfd::ensure_reader_session(static_cast<uint32_t>(_gpu_id))) return false;
     const auto _gpu = static_cast<uint32_t>(_gpu_id);
 
-    // Resolve the window open for this queue: rlock only, no clock, no bind (§1.3
-    // Path 2). No window (SDMA, poisoned/overlapped slot, disabled) -> signal path.
+    // Resolve the window open for this queue: rlock only, no clock, no bind.
+    // No window (SDMA, poisoned/overlapped slot, disabled) -> signal path.
     auto _w = kfd::doorbell_map().resolve(_gpu, queue->get_id());
     if(!_w) return false;
     const uint32_t _slot = (*_w)->slot;
@@ -618,7 +618,7 @@ signal_less_batch_eligible(Queue*                                            que
         return false;
     }
 
-    // The admission latch (§1.5.4) replaces the deleted is_closing() hub call: a
+    // The admission latch replaces the deleted is_closing() hub call: a
     // plain bool read while this thread already holds gate_lock, via the
     // doorbell_tls handoff process_doorbell_impl set before calling the interceptor.
     auto*      _st       = get_doorbell_tls().state;
@@ -1082,7 +1082,7 @@ close_admission_and_snapshot(const hsa_queue_t* queue)
     if(!state) return 0;
     auto lk                 = std::lock_guard<std::mutex>{state->gate_lock};
     state->admission_closed = true;    // SW-2: no later batch can register
-    return state->next_submit_pos;     // INV-T snapshot, ordered by this same lock
+    return state->next_submit_pos;     // snapshot, ordered by this same lock
 }
 
 bool

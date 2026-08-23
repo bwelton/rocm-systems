@@ -59,12 +59,38 @@ struct stream_geometry
     uint64_t rptr_offset         = 0;
 };
 
+// Which validation check rejected the geometry. Kept as a returned value rather
+// than a log line so the validator stays pure and unit-testable; the caller
+// (which has the singletons) turns it into a warning.
+enum class geometry_reason
+{
+    ok,                   // accepted
+    buffer_size_mismatch, // kernel buffer_size != the size we requested
+    bad_region_layout,    // num_regions out of range, or region_record_count not a power of two
+    layout_mismatch,      // an offset, the record count, the mmap size, or region disjointness
+};
+
+inline const char*
+geometry_reason_name(geometry_reason r)
+{
+    switch(r)
+    {
+        case geometry_reason::buffer_size_mismatch: return "buffer-size-mismatch";
+        case geometry_reason::bad_region_layout: return "bad-region-layout";
+        case geometry_reason::layout_mismatch: return "layout-mismatch";
+        case geometry_reason::ok: break;
+    }
+    return "ok";
+}
+
 // Result of validation: on success, `mmap_len` is the exact page-aligned mapping
-// length the caller must mmap. On failure, `ok` is false and `mmap_len` is 0.
+// length the caller must mmap. On failure, `ok` is false, `mmap_len` is 0, and
+// `reason` says which check rejected it.
 struct stream_geometry_result
 {
-    bool     ok       = false;
-    uint64_t mmap_len = 0;
+    bool            ok       = false;
+    uint64_t        mmap_len = 0;
+    geometry_reason reason   = geometry_reason::ok;
 };
 
 // Validate `g` (the kernel-returned geometry) against `requested_buffer_size` and
@@ -78,11 +104,12 @@ validate_stream_geometry(const stream_geometry& g,
                          uint64_t               requested_buffer_size,
                          uint64_t               page_size)
 {
-    if(g.buffer_size != requested_buffer_size) return {};
+    if(g.buffer_size != requested_buffer_size)
+        return {false, 0, geometry_reason::buffer_size_mismatch};
 
     const uint32_t rrc = g.region_record_count;
     if(g.num_regions == 0 || g.num_regions > kMaxRegions || rrc == 0 || (rrc & (rrc - 1)) != 0)
-        return {};
+        return {false, 0, geometry_reason::bad_region_layout};
 
     const uint64_t nr        = g.num_regions;
     const uint64_t ptr_bytes = nr * sizeof(uint64_t);
@@ -98,9 +125,9 @@ validate_stream_geometry(const stream_geometry& g,
 
     if(g.records_offset != 0 || g.wptr_offset != exp_wptr || g.rptr_offset != exp_rptr ||
        g.mmap_size != exp_mmap || rrc != exp_rrc || !disjoint)
-        return {};
+        return {false, 0, geometry_reason::layout_mismatch};
 
-    return stream_geometry_result{true, exp_mmap};
+    return stream_geometry_result{true, exp_mmap, geometry_reason::ok};
 }
 }  // namespace kfd
 }  // namespace rocprofiler

@@ -20,9 +20,9 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 // THE SOFTWARE.
 
-// Unit tests for the signal-less pending-completion hub under time-as-generation
-// (DESIGN_time_as_generation.md §1.4, §5.1/§5.3/§5.4). Exercised without a GPU,
-// the HSA runtime, or the reader thread: window ticks are injected directly.
+// Unit tests for the signal-less pending-completion hub under time-as-generation.
+// Exercised without a GPU, the HSA runtime, or the reader thread: window ticks
+// are injected directly.
 
 #include "lib/rocprofiler-sdk/kfd/dispatch_hub.hpp"
 #include "lib/rocprofiler-sdk/kfd/complete_signal_less_dispatch.hpp"
@@ -154,13 +154,13 @@ end_nostart(hub_t& hub, correlation_key key, uint64_t end)
 }
 }  // namespace
 
-// §1.4 / T-U1: the resolution rule -- containment by the window's START tick.
+// the resolution rule -- containment by the window's START tick.
 TEST(DispatchHub, resolution_rule)
 {
     reset_disable();
     const auto K = key_of(5, 7);
 
-    {  // T-U1a: recycled doorbell, both entries live at once (the multimap). Each
+    {  // recycled doorbell, both entries live at once (the multimap). Each
        // record resolves into the window that contains its START tick.
         auto hub = hub_t{};
         ASSERT_TRUE(register_win(hub, K, mk_window(5, 100, 200), /*corr_id=*/10));
@@ -173,7 +173,7 @@ TEST(DispatchHub, resolution_rule)
         ASSERT_TRUE(neu.has_value());
         EXPECT_EQ(hub.pending_count(), 0u) << "both completed";
     }
-    {  // T-U1b: a sole candidate is STILL time-checked -- a tick outside the only
+    {  // a sole candidate is STILL time-checked -- a tick outside the only
        // window drops, never accepts (a wrong-dispatch hazard otherwise).
         auto hub = hub_t{};
         ASSERT_TRUE(register_win(hub, K, mk_window(5, 100, 200)));
@@ -181,7 +181,7 @@ TEST(DispatchHub, resolution_rule)
             << "sole candidate must still be contained";
         EXPECT_EQ(hub.pending_count(), 1u) << "not consumed";
     }
-    {  // T-U1c: INV-T late START. t_close=200, successor open at t_open=200; a
+    {  // late START. t_close=200, successor open at t_open=200; a
        // START at 201 resolves to the successor, never the closed predecessor.
         auto hub = hub_t{};
         ASSERT_TRUE(register_win(hub, K, mk_window(5, 100, 200)));
@@ -189,7 +189,7 @@ TEST(DispatchHub, resolution_rule)
         ASSERT_TRUE(register_win(hub, K, mk_window(5, 200, kWindowOpen, false), /*corr_id=*/2));
         EXPECT_TRUE(end_start(hub, K, 201, 300).has_value()) << "contained by the successor";
     }
-    {  // T-U1d: both interval ends are exclusive; a boundary tick is dropped.
+    {  // both interval ends are exclusive; a boundary tick is dropped.
         auto hub = hub_t{};
         ASSERT_TRUE(register_win(hub, K, mk_window(5, 100, 200)));
         ASSERT_TRUE(register_win(hub, K, mk_window(5, 200, kWindowOpen, false), /*corr_id=*/2));
@@ -199,7 +199,7 @@ TEST(DispatchHub, resolution_rule)
         EXPECT_TRUE(end_start(hub, K, /*start=*/199, 300).has_value()) << "inside predecessor";
         EXPECT_TRUE(end_start(hub, K, /*start=*/201, 300).has_value()) << "inside successor";
     }
-    {  // T-U1e: unknown-START needs sole candidate && first_owner && !superseded.
+    {  // unknown-START needs sole candidate && first_owner && !superseded.
         {
             auto hub = hub_t{};
             ASSERT_TRUE(register_win(hub, K, mk_window(5, 100)));  // first_owner, not superseded
@@ -222,7 +222,7 @@ TEST(DispatchHub, resolution_rule)
             EXPECT_FALSE(end_nostart(hub, K, 300).has_value());
         }
     }
-    {  // T-U1f: a contained START with end < start is dropped (free sanity check).
+    {  // a contained START with end < start is dropped (free sanity check).
         auto hub = hub_t{};
         ASSERT_TRUE(register_win(hub, K, mk_window(5, 100, 200)));
         EXPECT_FALSE(end_start(hub, K, /*start=*/150, /*end=*/140).has_value());
@@ -235,7 +235,7 @@ TEST(DispatchHub, resolution_rule)
     }
 }
 
-// T-U1g/h: admissibility -- across a closed window yes, onto an open one no, onto
+// admissibility -- across a closed window yes, onto an open one no, onto
 // a quarantined slot never; all-or-none registration.
 TEST(DispatchHub, admissibility_and_batch_atomicity)
 {
@@ -288,7 +288,7 @@ TEST(DispatchHub, admissibility_and_batch_atomicity)
     }
 }
 
-// T-U3: deferred window GC leaks+ledgers entries whose window closed >= grace ago.
+// deferred window GC leaks+ledgers entries whose window closed >= grace ago.
 TEST(DispatchHub, gc_closed_windows)
 {
     reset_disable();
@@ -317,7 +317,7 @@ TEST(DispatchHub, gc_closed_windows)
     EXPECT_FALSE(end_start(hub, key_of(5, 1), 150, 200).has_value());
 }
 
-// T-U4: state bounds -- register/complete cycles return to zero; the ledger caps.
+// state bounds -- register/complete cycles return to zero; the ledger caps.
 TEST(DispatchHub, state_bounds_and_ledger)
 {
     reset_disable();
@@ -343,7 +343,7 @@ TEST(DispatchHub, state_bounds_and_ledger)
     }
 }
 
-// §1.1(b): the process-wide disable latch refuses registration under m_mu, and
+// the process-wide disable latch refuses registration under m_mu, and
 // drain_for_teardown() (part 2) leaks+ledgers everything live.
 TEST(DispatchHub, disable_latch_refuses_registration_and_drain_ledgers)
 {
@@ -421,7 +421,7 @@ TEST(DispatchHub, concurrent_quarantine_and_completion_stay_consistent)
     EXPECT_EQ(tracked_payload::live.load(), 0);
 }
 
-// TSan: the owner_window cross-thread publish (§1.1(a)). A destroy thread runs
+// TSan: the owner_window cross-thread publish. A destroy thread runs
 // close_window (plain gc_deadline_ns write, THEN t_close release-store) racing a
 // processor thread that record_kernel_end's (t_close acquire-load) and then
 // gc_closed_windows (reads gc_deadline only after observing a closed t_close). The
@@ -452,7 +452,7 @@ TEST(DispatchHub, concurrent_close_publish_and_resolve)
     SUCCEED() << "clean TSan report is the assertion";
 }
 
-// TSan: the disable-drain vs register race (§1.1(b) parts 2/3). A registrar thread
+// TSan: the disable-drain vs register race. A registrar thread
 // runs register_batch (checks the disable latch, inserts under m_mu) racing a
 // disabler thread that sets the latch (release) then drain_for_teardown (leaks
 // under m_mu). No race on m_entries (one mutex) or the latch (atomic); and every
@@ -478,7 +478,7 @@ TEST(DispatchHub, concurrent_disable_drain_vs_register)
     reset_disable();
 }
 
-// §2.2 submission-gate model: a faithful stand-in for the production
+// submission-gate model: a faithful stand-in for the production
 // hand_off_proven / flush_deferred_completions / abandon discipline, which cannot
 // be unit-tested directly (they need the task group and the reader). A submitter
 // takes the gate SHARED over its whole body -- the g_abandoned check, the (failed)
@@ -583,14 +583,14 @@ TEST(SubmitGate, abandon_never_races_a_submit)
 }
 
 // Fails-without-fix: the bare-atomic variant (no gate) DOES let a submit land
-// after the flush -- the leak §2.2's gate exists to prevent.
+// after the flush -- the leak the submission gate exists to prevent.
 TEST(SubmitGate, bare_atomic_leaks_a_post_flush_submit)
 {
     EXPECT_GT(run_fence_race(/*use_gate=*/false), 0)
         << "without the gate a descheduled submitter appends after flush -- a leak";
 }
 
-// Live doorbell-owner registry (§3.9): injectivity and counts. Unchanged by
+// Live doorbell-owner registry: injectivity and counts. Unchanged by
 // time-as-generation.
 TEST(OwnerRegistry, injectivity_and_quarantine)
 {

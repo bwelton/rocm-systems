@@ -136,13 +136,21 @@ classify_terminal_revents(short revents)
     return terminal_action::none;
 }
 
-// Whether any STREAM pollfd reported POLLIN. `fds[0]` is the control/wake eventfd,
-// `fds[1..]` are the stream fds; only a stream readable state should feed the empty-
-// wake backstop, since a control nudge that copies nothing is not a spin symptom.
+// The control/wake eventfd occupies poll slot 0; the stream fds follow at 1..N.
+// build_pollfds() (the producer) and any_stream_pollin() / the terminal-revents
+// scan (the consumers) all depend on this layout, so the index lives here as the
+// single source of truth -- a caller that builds the array differently must change
+// this, not silently diverge from a comment.
+constexpr size_t kControlPollSlot     = 0;
+constexpr size_t kFirstStreamPollSlot = kControlPollSlot + 1;
+
+// Whether any STREAM pollfd reported POLLIN. Slot kControlPollSlot is the
+// control/wake eventfd; only a stream readable state should feed the empty-wake
+// backstop, since a control nudge that copies nothing is not a spin symptom.
 inline bool
 any_stream_pollin(const pollfd* fds, size_t count)
 {
-    for(size_t k = 1; k < count; ++k)
+    for(size_t k = kFirstStreamPollSlot; k < count; ++k)
         if((fds[k].revents & POLLIN) != 0) return true;
     return false;
 }

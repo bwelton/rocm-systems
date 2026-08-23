@@ -137,13 +137,13 @@ struct ring_cursors
     bool     rptr_init         = false;  // sync rptr to wptr on first drain
 
     // Overrun telemetry. Exclusive-end contract: the producer has LAPPED us only
-    // once `w - rptr` EXCEEDS region_slots (== region_slots is merely exactly full,
-    // §3.1(c)). overruns/lost_records are written ONLY by note_overrun.
+    // once `w - rptr` EXCEEDS region_slots (== region_slots is merely exactly full).
+    // overruns/lost_records are written ONLY by note_overrun.
     uint64_t overruns     = 0;  // laps observed
     uint64_t lost_records = 0;  // records the producer advanced past
 
-    // Records copied while an aliasing producer write may have been in progress
-    // (§3.1(a)): distinct from `lost` -- at exactly-full there is no overrun and no
+    // Records copied while an aliasing producer write may have been in progress,
+    // distinct from `lost` -- at exactly-full there is no overrun and no
     // loss, yet the oldest copied index may be torn. These are dropped downstream,
     // so they are real coverage loss even when nothing was lapped.
     uint64_t untrusted_records = 0;
@@ -194,34 +194,12 @@ struct pair_state
     uint64_t eops_seen          = 0;
     uint64_t starts_overwritten = 0;  // a second START arrived on a retained key
     uint64_t ambiguous_pairs    = 0;  // EOPs dropped because their raw key was ambiguous
-    uint64_t starts_evicted     = 0;  // retained STARTs aged out by the watermark (§3.11, R1)
+    uint64_t starts_evicted     = 0;  // retained STARTs aged out by the watermark
 
     // Stream-driven eviction watermark: the copy timestamp of the last batch that
-    // triggered an evict for this GPU (§3.11(ii)). Compared against batch.now_ns,
+    // triggered an evict for this GPU. Compared against batch.now_ns,
     // never the wall clock, so a backlogged processor ages nothing prematurely.
     uint64_t last_evict_ns = 0;
-
-    // Drop retained starts belonging to a page-relative doorbell slot whose queue
-    // was destroyed, so a stale start cannot pair with a record from whatever
-    // reuses the slot. Reader-thread only, like the rest of this state.
-    size_t erase_slot(uint32_t page_slot, uint32_t slots_per_page)
-    {
-        size_t removed = 0;
-        for(auto it = pending_starts.begin(); it != pending_starts.end();)
-        {
-            const auto _slot = static_cast<uint32_t>(it->first >> 32) & (slots_per_page - 1);
-            if(_slot == page_slot)
-            {
-                it = pending_starts.erase(it);
-                ++removed;
-            }
-            else
-            {
-                ++it;
-            }
-        }
-        return removed;
-    }
 
     // Age out unmatched starts (queue died mid-dispatch, ring overwrite) so the
     // map cannot grow unbounded. now_ns/max_age_ns passed in for testability.
@@ -299,11 +277,11 @@ copy_pipes(const uint8_t*           records_base,
 
         // The producer lapped us once dist EXCEEDS region_slots; note_overrun
         // records overruns/lost. Skip the overwritten prefix: scan = w - slots
-        // (NOT w - slots + 1, which skipped one valid record -- §3.1(c)).
+        // (NOT w - slots + 1, which skipped one valid record).
         cursors.note_overrun(w - scan, region_slots);
         if(w - scan > region_slots) scan = w - region_slots;
 
-        // Every copied record starts loss_free = true (§3.1(a)); the region-wide
+        // Every copied record starts loss_free = true; the region-wide
         // verdict is gone. The untrusted back-patch below is per-record.
         const size_t region_begin = out.size();
         for(uint64_t idx = scan; idx != w; ++idx)
@@ -317,7 +295,7 @@ copy_pipes(const uint8_t*           records_base,
             ++copied;
         }
 
-        // §3.1(a): reload wptr AFTER the copy. The producer may have advanced while
+        // reload wptr AFTER the copy. The producer may have advanced while
         // we memcpy'd, so any copied index the producer's next write target now
         // aliases is untrusted. w is exclusive, so index w2 aliases w2 - slots
         // (power-of-two mask); the boundary the drain sits on when it just keeps up
@@ -371,7 +349,7 @@ pair_records(const copied_record* records,
         {
             const auto& rec = records[i].rec;
             if(rec.record_type == kRecPadding || rec.doorbell_off == 0) continue;
-            // §3.1(b): a torn record's doorbell_off/dispatch_id are as suspect as
+            // a torn record's doorbell_off/dispatch_id are as suspect as
             // its tick, so it must never bind a START or claim an EOP. A torn START
             // is thus never retained; its later intact EOP arrives start-unknown.
             if(!records[i].loss_free) continue;

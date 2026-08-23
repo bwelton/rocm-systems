@@ -82,7 +82,7 @@ constexpr size_t kMaxSessions = 8;
 
 // Aging cadences. A deposited result is normally taken within milliseconds; an
 // unmatched start belongs to a dispatch whose eop never arrived.
-constexpr uint64_t kEvictIntervalNs          = 1'000'000'000ull;  // 1 s
+constexpr uint64_t kLoggingIntervalNs        = 1'000'000'000ull;  // 1 s
 constexpr uint64_t kProcessorEvictIntervalNs = 1'000'000'000ull;  // 1 s
 constexpr uint64_t kStartMaxAgeNs            = 5'000'000'000ull;  // 5 s
 
@@ -156,8 +156,12 @@ static_assert(kFwRecBytes == KFD_DISPATCH_LOG_FW_RECORD_BYTES,
 size_t
 page_size()
 {
-    long p = sysconf(_SC_PAGESIZE);
-    return p > 0 ? static_cast<size_t>(p) : 4096u;
+    // Constant for the process lifetime; resolve the syscall once.
+    static const size_t _cached = [] {
+        long p = sysconf(_SC_PAGESIZE);
+        return p > 0 ? static_cast<size_t>(p) : size_t{4096};
+    }();
+    return _cached;
 }
 
 // One dispatch-log data-ring session for a single GPU. The KFD owns the GTT
@@ -179,8 +183,7 @@ struct dlog_session
     bool                     overflow_warned = false;
 
     // Per-session, so one GPU failing to arm never disables another.
-    std::atomic<bool> ready  = {false};
-    std::atomic<bool> failed = {false};
+    std::atomic<bool> ready = {false};
 
     // Set by the reader after a terminal (POLLHUP) stream has been drained: it is
     // then removed from the active poll set so a sticky HUP cannot spin poll().
@@ -236,23 +239,6 @@ struct reader_state
     reader_state(const reader_state&) = delete;
     reader_state& operator=(const reader_state&) = delete;
 };
-
-std::mutex&
-purge_mutex()
-{
-    static auto*& _v = common::static_object<std::mutex>::construct();
-    return *_v;
-}
-
-// (gpu_id, doorbell_slot) whose retained starts the processor must drop.
-using purge_request_list = std::vector<std::pair<uint32_t, uint32_t>>;
-
-purge_request_list&
-purge_requests()
-{
-    static auto*& _v = common::static_object<purge_request_list>::construct();
-    return *_v;
-}
 
 // gpu_id -> (overruns, untrusted_records, overflow_peak) last reported, so an
 // unchanged tuple stays quiet.
@@ -369,9 +355,10 @@ setup_session(int kfd, uint32_t gpu_id, dlog_session* s, bool* permanent = nullp
     if(!_geom.ok)
     {
         ROCP_WARNING << fmt::format(
-            "KFD dispatch-log: stream geometry mismatch (num_regions={} region_record_count={} "
-            "buffer_size={} requested={} mmap_size={} records_offset={} wptr_offset={} "
-            "rptr_offset={})",
+            "KFD dispatch-log: stream geometry mismatch ({}) (num_regions={} "
+            "region_record_count={} buffer_size={} requested={} mmap_size={} records_offset={} "
+            "wptr_offset={} rptr_offset={})",
+            geometry_reason_name(_geom.reason),
             s->info.num_regions,
             s->info.region_record_count,
             s->info.buffer_size,
@@ -547,7 +534,7 @@ session_has_pending(const dlog_session& s)
 }
 
 // STAGE 2, processor thread: pairs start/eop and drives the hub's time-as-
-// generation resolution (§1.3 Path 3). All the lock-taking work lives here, off
+// generation resolution. All the lock-taking work lives here, off
 // the ring-reading path. It runs no client callback itself; hand_off_proven()
 // submits to the task group. Exactly one hub lock per record, no map, no clock.
 uint64_t
@@ -556,8 +543,8 @@ process_batch(processor_state& proc, const record_batch& batch)
     const uint32_t _gpu     = batch.gpu_id;
     auto&          _pairing = proc.for_gpu(_gpu);
 
-    // §3.11(ii): evict stale retained STARTs BEFORE pairing, watermarked by THIS
-    // batch's own copy time (never the wall clock -- §3.11(i)), throttled per GPU.
+    // evict stale retained STARTs BEFORE pairing, watermarked by THIS
+    // batch's own copy time (never the wall clock), throttled per GPU.
     // Ordering it ahead of pairing keeps a START the watermark has condemned from
     // binding this batch's recycled EOP first; watermarking by batch.now_ns means a
     // backlogged processor ages nothing. starts_evicted is an R1 source counter.
@@ -573,17 +560,17 @@ process_batch(processor_state& proc, const record_batch& batch)
         _pairing,
         batch.now_ns,
         [_gpu](const drained_record& rec) {
-            // Torn records were dropped at the top of pair_records (§3.1(b)), so
+            // Torn records were dropped at the top of pair_records, so
             // every record here is trusted; no drain_loss_free gate remains.
             // gpu_id stamped from the ring this record came from: a record can only
-            // ever match a dispatch enqueued on the same GPU (§0.2). No generation.
+            // ever match a dispatch enqueued on the same GPU. No generation.
             auto key =
                 correlation_key{doorbell_off_to_page_slot(rec.doorbell_off), rec.dispatch_id, _gpu};
             auto _start =
                 rec.start_known ? std::optional<uint64_t>{rec.start_ticks} : std::nullopt;
 
             // Signal-less: this EOP IS the completion event. The hub selects the
-            // entry whose window contains the START tick (§1.4).
+            // entry whose window contains the START tick.
             if(auto _proven = signal_less_hub().record_kernel_end(key, _start, rec.end_ticks))
             {
                 note_signal_less(signal_less_counter::eop_proven);
@@ -609,7 +596,7 @@ report_overrun(uint32_t gpu_id, const ring_cursors& c, uint64_t overflow_peak)
     auto& _prev = overrun_reported()[gpu_id];
 
     // An untrusted record is dropped downstream, so it is real coverage loss even
-    // when nothing was lapped (exactly-full, overruns==0) -- report it too (§3.1(a)).
+    // when nothing was lapped (exactly-full, overruns==0) -- report it too.
     if((c.overruns > 0 || c.untrusted_records > 0) &&
        (c.overruns != _prev[0] || c.untrusted_records != _prev[1]))
         ROCP_WARNING << fmt::format(
@@ -687,7 +674,6 @@ stop_reader()
     {
         st.sessions[i].ready.store(false, std::memory_order_release);
         teardown_session(&st.sessions[i]);
-        st.sessions[i].failed.store(false, std::memory_order_release);
     }
     st.session_count.store(0, std::memory_order_release);
     st.any_session_ready.store(false, std::memory_order_release);
@@ -756,7 +742,7 @@ processor_loop()
 
     while(true)
     {
-        // §1.6.2: GC closed-window entries on the periodic tick, ABOVE the
+        // GC closed-window entries on the periodic tick, ABOVE the
         // pipe-empty continue -- an idle GPU (a queue destroyed after its work
         // finished, the dominant case) never delivers another batch, so a GC placed
         // after process_batch would never run and the close_grace_ns bound would be
@@ -789,25 +775,10 @@ processor_loop()
         process_batch(proc, *_batch);
         st.pipe.pop();
 
-        // The pairing state is ours, so the purge happens here rather than on the
-        // destroying thread.
-        {
-            auto _reqs = purge_request_list{};
-            {
-                auto lk = std::lock_guard<std::mutex>{purge_mutex()};
-                _reqs.swap(purge_requests());
-            }
-            for(const auto& _req : _reqs)
-            {
-                // A GPU that has not paired anything yet has no entry, and there
-                // is nothing to erase for it.
-                auto _it = proc.by_gpu.find(_req.first);
-                if(_it != proc.by_gpu.end())
-                    _it->second.erase_slot(_req.second, kDoorbellSlotsPerPage);
-            }
-        }
-        // Eviction is now stream-driven, at the top of process_batch, watermarked
-        // by each batch's own copy time (§3.11): no wall-clock timer here.
+        // Retained-start eviction and recycled-slot disambiguation are both
+        // stream-driven inside process_batch (eviction at its top, watermarked by
+        // each batch's own copy time; ambiguous same-key starts dropped during
+        // pairing), so there is no per-loop purge or wall-clock timer here.
     }
 
     // Drain whatever the reader published on its way out.
@@ -839,7 +810,7 @@ processor_loop()
 }
 
 // Reader-thread only (the overflow deques are reader-owned): true when no live
-// session still has copied-but-unpublished batches queued in its overflow (§2.1).
+// session still has copied-but-unpublished batches queued in its overflow.
 bool
 all_live_overflow_empty(const reader_state& st)
 {
@@ -861,7 +832,7 @@ drain_sessions_bounded(reader_state& st)
     {
         const uint64_t _copied = copy_records(st);
         seen += _copied;
-        // §2.1 Stage 1: advance drain_epoch only when every live session's overflow
+        // Stage 1: advance drain_epoch only when every live session's overflow
         // is drained into the pipe, so the fence's +2 proves pre-request records
         // were PUBLISHED into the pipe, not merely copied into an overflow deque.
         if(all_live_overflow_empty(st))
@@ -885,6 +856,8 @@ build_pollfds(reader_state& st, std::vector<pollfd>& fds, std::vector<size_t>& s
     const uint64_t _gen = st.pollset_generation.load(std::memory_order_acquire);
     fds.clear();
     slot_of.clear();
+    // The control/wake eventfd is poll slot kControlPollSlot; stream fds follow.
+    // any_stream_pollin() and the terminal scan rely on this exact ordering.
     fds.push_back(
         pollfd{.fd = st.wake_fd.load(std::memory_order_acquire), .events = POLLIN, .revents = 0});
 
@@ -923,7 +896,7 @@ reader_loop()
     auto     slot_of       = std::vector<size_t>{};
     uint64_t built_gen     = build_pollfds(st, fds, slot_of);
     uint64_t total_seen    = 0;
-    uint64_t last_evict_ns = common::timestamp_ns();
+    uint64_t last_log_ns   = common::timestamp_ns();
 
     // Sticky-EPOLLIN spin backstop: consecutive pre-timeout wakes that copied
     // nothing. Past the threshold the reader stops trusting the stream-fd level
@@ -949,7 +922,7 @@ reader_loop()
         if(rc < 0 && errno != EINTR)
         {
             // Nothing will drain the ring again, so publish that terminally: this is
-            // the same permanent-unavailable state setup failure uses. §3.7: do NOT
+            // the same permanent-unavailable state setup failure uses. Do NOT
             // clear any_session_ready here -- records may still be unread, and the
             // fence keys success off `running` (liveness), never readiness, so this
             // path must reach the deadline and abandon rather than falsely succeed.
@@ -965,10 +938,10 @@ reader_loop()
 
         // Drain the control eventfd if it woke us. Its only job is to break poll();
         // a lifecycle nudge, a new session, or stop all use it.
-        if((fds[0].revents & POLLIN) != 0)
+        if((fds[kControlPollSlot].revents & POLLIN) != 0)
         {
             uint64_t v = 0;
-            while(::read(fds[0].fd, &v, sizeof(v)) == sizeof(v))
+            while(::read(fds[kControlPollSlot].fd, &v, sizeof(v)) == sizeof(v))
             {}
         }
 
@@ -981,8 +954,8 @@ reader_loop()
         // drain still copies nothing.
 
         // A control-eventfd nudge is not a spin symptom, so only a STREAM pollfd that
-        // reported POLLIN feeds the backstop. During a tripped backstop only fds[0] is
-        // polled, so every stream revents stays 0 and this is naturally false.
+        // reported POLLIN feeds the backstop. During a tripped backstop only the
+        // control slot is polled, so every stream revents stays 0 and this is false.
         const bool _stream_pollin = any_stream_pollin(fds.data(), fds.size());
         if(st.any_session_ready.load(std::memory_order_acquire))
         {
@@ -1018,11 +991,11 @@ reader_loop()
         // quarantined. A HUP still pending records defers to the next pass -- the fd
         // stays readable, so poll() re-triggers.
         bool _quarantined_any = false;
-        for(size_t k = 1; k < fds.size(); ++k)
+        for(size_t k = kFirstStreamPollSlot; k < fds.size(); ++k)
         {
             const terminal_action _act = classify_terminal_revents(fds[k].revents);
             if(_act == terminal_action::none) continue;
-            auto& _s = st.sessions[slot_of[k - 1]];
+            auto& _s = st.sessions[slot_of[k - kFirstStreamPollSlot]];
             if(_s.quarantined) continue;
 
             if(_act == terminal_action::keep_live)
@@ -1047,22 +1020,21 @@ reader_loop()
                 "quarantined",
                 _s.gpu_id,
                 static_cast<unsigned>(fds[k].revents));
-            // Quarantine is terminal: clear ready and latch failed BEFORE marking it
-            // quarantined so find_session()/establish_session() stop handing out
-            // correlation keys for a session that can never deliver them.
+            // Quarantine is terminal: clear ready BEFORE marking it quarantined so
+            // find_session()/establish_session() stop handing out correlation keys
+            // for a session that can never deliver them.
             _s.ready.store(false, std::memory_order_release);
-            _s.failed.store(true, std::memory_order_release);
             _s.quarantined   = true;
             _quarantined_any = true;
         }
         if(_quarantined_any) st.pollset_generation.fetch_add(1, std::memory_order_release);
 
         const uint64_t _now = common::timestamp_ns();
-        if(_now - last_evict_ns >= kEvictIntervalNs)
+        if(_now - last_log_ns >= kLoggingIntervalNs)
         {
             for(size_t i = 0, _n = st.session_count.load(std::memory_order_acquire); i < _n; ++i)
                 log_stream_status(st.sessions[i]);
-            last_evict_ns = _now;
+            last_log_ns = _now;
         }
     }
 
@@ -1193,8 +1165,6 @@ start_kfd_reader()
     // Construct every TU-local singleton here, off the reader's hot path: a
     // first-use allocation inside the drain loop would stall the ring read and
     // can turn into an overrun.
-    purge_mutex();
-    purge_requests();
     overrun_reported();
 
     // Processor first: it must be ready to consume before the reader can publish,
@@ -1249,7 +1219,7 @@ bool
 wait_for_reader_quiesce(uint64_t timeout_ns)
 {
     auto& st = state();
-    // Liveness only (§2.1, §3.7): the reader never started -> no records exist and
+    // Liveness only: the reader never started -> no records exist and
     // none will, so this is an immediate no-op success. NOT any_session_ready --
     // the fatal poll path leaves records unread, and that case must reach the
     // deadline and abandon, not falsely succeed.
@@ -1262,7 +1232,7 @@ wait_for_reader_quiesce(uint64_t timeout_ns)
     nudge_reader();
 
     // STAGE 1 (reader): drain_epoch advances by 2 -- advanced only when every live
-    // session's overflow is empty (§2.1), so +2 proves every pre-request record was
+    // session's overflow is empty, so +2 proves every pre-request record was
     // copied AND published into the pipe. Two advances: the pass in flight when we
     // asked may have already read past our records, so the second is the first
     // provably complete one.
@@ -1287,7 +1257,7 @@ wait_for_reader_quiesce(uint64_t timeout_ns)
     }
 
     // STAGE 2 (processor): poll pipe.empty() until true -- every batch published
-    // before the request has been popped and fully processed (§2.1 step 3). The
+    // before the request has been popped and fully processed. The
     // pipe's acquire loads make this safe from this thread; the processor is not
     // blocked on a wake, so nothing is nudged.
     while(!st.pipe.empty())
@@ -1317,13 +1287,6 @@ nudge_reader()
     // stop_reader() may close the fd between the load and the write; the worst case
     // is a harmless write to a stale/recycled fd, and the reader is exiting anyway.
     [[maybe_unused]] auto _rc = ::write(_wake, &one, sizeof(one));
-}
-
-void
-request_reader_slot_purge(uint32_t gpu_id, uint32_t doorbell_slot)
-{
-    auto lk = std::lock_guard<std::mutex>{purge_mutex()};
-    purge_requests().emplace_back(gpu_id, doorbell_slot);
 }
 
 namespace
@@ -1399,9 +1362,9 @@ establish_session(uint32_t gpu_id, bool latch_retryable)
             return false;
         }
 
-        // Latched for THIS GPU only: another GPU's session is unaffected.
+        // THIS GPU only: the slot is claimed but never published ready, so it is
+        // skipped by the poll/copy paths; another GPU's session is unaffected.
         _s.gpu_id = gpu_id;
-        _s.failed.store(true, std::memory_order_release);
         st.session_count.store(_slot + 1, std::memory_order_release);
         ROCP_WARNING << fmt::format(
             "KFD dispatch-log: gpu_id={} supports dispatch-log but session setup failed; that GPU "

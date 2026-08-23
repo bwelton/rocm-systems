@@ -1,8 +1,8 @@
 #
 #
 set(ROCPROFILER_LIB_KFD_EVENT_SOURCES
-    abi.cpp kfd.cpp doorbell_map.cpp kfd_correlation.cpp kfd_profiler.cpp kfd_reader.cpp
-    signal_less.cpp)
+    abi.cpp dlog_abi.cpp kfd.cpp doorbell_map.cpp kfd_correlation.cpp kfd_profiler.cpp
+    kfd_reader.cpp signal_less.cpp)
 set(ROCPROFILER_LIB_KFD_EVENT_HEADERS
     defines.hpp
     kfd.hpp

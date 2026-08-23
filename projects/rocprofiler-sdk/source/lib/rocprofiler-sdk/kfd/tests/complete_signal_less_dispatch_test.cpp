@@ -20,8 +20,8 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 // THE SOFTWARE.
 
-// Unit tests for the no-signal finalizer. Every seam (tick converter S3, record
-// emitter, retirement observer S7, executor S2) is injected, so each branch is
+// Unit tests for the no-signal finalizer. Every seam (tick converter, record
+// emitter, retirement observer, executor) is injected, so each branch is
 // deterministic.
 
 #include "lib/rocprofiler-sdk/kfd/complete_signal_less_dispatch.hpp"
@@ -37,7 +37,8 @@ namespace
 {
 using namespace rocprofiler::kfd;
 
-// S7: counts retires/emits so "exactly once" is checked directly, not via logs.
+// The retirement observer: counts retires/emits so "exactly once" is checked
+// directly, not via logs.
 struct observer
 {
     int      retires = 0;
@@ -59,8 +60,9 @@ struct observer
     }
 };
 
-// S3: adds a fixed epoch so converted values are distinguishable from raw ticks;
-// ok=false forces the conversion-failure branch (as a non-GPU agent would).
+// The tick converter: adds a fixed epoch so converted values are distinguishable
+// from raw ticks; ok=false forces the conversion-failure branch (as a non-GPU
+// agent would).
 struct converter
 {
     bool     ok    = true;
@@ -141,7 +143,7 @@ TEST(complete_signal_less_dispatch, identical_ticks_zero_duration_is_dropped)
 // Every recoverable shape -- a lost START, or a conversion-skewed interval the
 // signal path would clamp -- now EMITS a record and retires exactly once, because
 // the EOP proved the dispatch ran and its converted end is a real timestamp that
-// anchors the record. Dropping these was the record loss behind AIPROFSDK-1041.
+// anchors the record. Dropping these was the record loss this test guards against.
 TEST(complete_signal_less_dispatch, recoverable_shapes_emit_and_retire_once)
 {
     struct row
@@ -179,7 +181,7 @@ TEST(complete_signal_less_dispatch, recoverable_shapes_emit_and_retire_once)
     }
 }
 
-// AIPROFSDK-1036: a converted firmware end a few ms past `now` must be kept but
+// a converted firmware end a few ms past `now` must be kept but
 // clamped to `now` (retirement samples a host clock just after now, so an
 // unclamped future end lands after retirement). The whole interval shifts down so
 // the duration is preserved -- same as tracing::adjust_profiling_time.
@@ -204,7 +206,7 @@ TEST(complete_signal_less_dispatch, converted_end_past_now_is_clamped_to_now)
     EXPECT_EQ(obs.end - obs.start, duration);
 }
 
-// AIPROFSDK-1036 ordering regression: retire() runs from the scope destructor,
+// ordering regression: retire() runs from the scope destructor,
 // strictly after `now`, and samples a host clock (>= now); the emitted end must
 // not exceed retired_ts within the 10us async-copy-tracing tolerance. Pre-clamp,
 // a verbatim future end landed tens of us after retirement (+75898 ns on gfx1201).
@@ -235,7 +237,7 @@ TEST(complete_signal_less_dispatch, emitted_end_never_lands_after_retirement)
 }
 
 // A throwing client callback must not skip cleanup: the scope destructor retires
-// exactly once on the way out (AGENTS.md RAII requirement).
+// exactly once on the way out.
 TEST(complete_signal_less_dispatch, throwing_emit_still_retires_exactly_once)
 {
     auto obs  = observer{};
@@ -314,7 +316,7 @@ TEST(complete_signal_less_dispatch, reports_the_exact_rejection_cause)
          finalize_reason::bad_interval,
          "inverted interval -> swapped + emitted"},
         // A before-enqueue skew whose 1 ms interval FITS the 2.5 ms window shifts
-        // up and emits; §3.10 point 4 only rejects when the interval cannot fit.
+        // up and emits; the finalizer only rejects when the interval cannot fit.
         {now - 3'000'000,
          now - 2'000'000,
          now - 2'500'000,
@@ -338,7 +340,7 @@ TEST(complete_signal_less_dispatch, reports_the_exact_rejection_cause)
     }
 }
 
-// §3.10 point 1 / §5.8: the RAW terminal tick is admitted before the swap/shift.
+// The RAW terminal tick is admitted before the swap/shift.
 // A grossly stale or grossly future end is REJECTED (stale_interval), not repaired
 // into [enqueue, now] and emitted as fresh; the ms-scale resync skew is untouched.
 TEST(complete_signal_less_dispatch, grossly_stale_or_future_raw_terminal_is_rejected)

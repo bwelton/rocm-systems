@@ -55,10 +55,10 @@ note_signal_less_losses();
 void
 signal_less_teardown();
 
-// The two-stage completion fence (§2.1): on return, every kernel-dispatch
+// The two-stage completion fence: on return, every kernel-dispatch
 // completion whose firmware record had reached the ring before this call has been
 // emitted or accounted, and no completion task is still executing. Does not stop
-// the reader; on timeout it abandons signal-less process-wide (§2.2). Must be
+// the reader; on timeout it abandons signal-less process-wide. Must be
 // called holding NO lock -- in particular not a queue gate_lock, which it
 // acquires, and not the hub lock.
 void

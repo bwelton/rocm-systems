@@ -61,7 +61,7 @@ signal_less_feature_enabled()
     // enqueue path cannot afford an env lookup per batch.
     static const bool _enabled = []() {
         if(!common::get_env("ROCPROFILER_KFD_DISPATCH_LOG_SIGNAL_LESS", false)) return false;
-        // §3.6(e): register the fork-child abandon handler HERE, where the feature
+        // register the fork-child abandon handler HERE, where the feature
         // is decided -- every path that creates signal-less state passes this gate
         // first, so "state exists => a handler is registered" is a property of the
         // gate, not of the reader lifecycle (which may never start). If
@@ -83,6 +83,8 @@ signal_less_feature_enabled()
     return _enabled;
 }
 
+namespace
+{
 // Free-standing counters (constant-initialized, so no lazy-init behind them).
 std::atomic<uint64_t> g_counters[static_cast<size_t>(signal_less_counter::kCount)] = {};
 
@@ -90,8 +92,6 @@ std::atomic<uint64_t> g_counters[static_cast<size_t>(signal_less_counter::kCount
 // atfork child handler can store to it with no lazy-init machinery behind it.
 std::atomic<bool> g_child_stale{false};
 
-namespace
-{
 // Completions the task group would not take. Only reachable once finalization
 // has begun, so this is drained once, by the teardown thread, after the reader
 // and processor are joined -- which is what keeps a client callback off them.
@@ -124,7 +124,7 @@ registry_storage()
     return *_v;
 }
 
-// §2.2 submission gate. hand_off_proven and flush_deferred_completions take it
+// submission gate. hand_off_proven and flush_deferred_completions take it
 // SHARED over their whole body; the fence's abandon path takes it EXCLUSIVE to
 // latch g_abandoned. The exclusive acquire waits out every in-flight submitter, so
 // none can submit or append to deferred() after the abandoner flushed and joined
@@ -198,7 +198,7 @@ hand_off_proven(signal_less_hub_t::proven&& p)
 {
     if(g_child_stale.load(std::memory_order_acquire)) return;
 
-    // §2.2: the g_abandoned check, the submit, and the failed-submit deferred
+    // the g_abandoned check, the submit, and the failed-submit deferred
     // append are all inside ONE shared acquisition, so the abandoner's exclusive
     // acquire cannot interleave. One read of g_abandoned: the latch is written only
     // under the exclusive gate, so it cannot transition while this shared region is
@@ -221,7 +221,7 @@ flush_deferred_completions()
 {
     if(g_child_stale.load(std::memory_order_acquire)) return 0;
 
-    // §2.2: finalize_complete_signal_less_dispatch touches the metadata being
+    // finalize_complete_signal_less_dispatch touches the metadata being
     // invalidated, so the whole body is inside the same shared gate the abandoner
     // waits out before latching.
     auto _gate = std::shared_lock<std::shared_mutex>{g_submit_gate};
@@ -272,13 +272,13 @@ add_live_queue(uint64_t queue_token, uint32_t gpu_id, std::optional<uint32_t> do
 
     // A second live owner means a firmware record on this slot can no longer be
     // attributed to one queue: the registry's collision verdict converges on the
-    // same poison as the window-overlap verdict (§1.5.1).
+    // same poison as the window-overlap verdict.
     poison_slot(gpu_id, *doorbell_slot);
 }
 
-// Per-close ceiling on the hardware drain and, reused, the closed-window GC grace
-// (§1.6.2). The aggregate 2 s pool is deleted (§3.5, TEARDOWN-LATENCY); this is
-// the only close-path knob.
+// Per-close ceiling on the hardware drain and, reused, the closed-window GC grace.
+// The aggregate 2 s pool is deleted (TEARDOWN-LATENCY); this is the only
+// close-path knob.
 uint64_t
 close_drain_budget_ns()
 {
@@ -295,7 +295,7 @@ signal_less_disable_permanently()
 {
     if(g_child_stale.load(std::memory_order_acquire)) return;
     // Part 1: sticky process-wide latch, so resolve()/open_window() refuse
-    // everywhere and register_batch() rejects under m_mu (§1.1(b)).
+    // everywhere and register_batch() rejects under m_mu.
     signal_less_disable_latch().store(true, std::memory_order_release);
     // Part 2: drain the hub while it is still LIVE -- drain_for_teardown() sets
     // m_mode=stopping and leaks+ledgers every existing entry in one m_mu section.
@@ -346,7 +346,7 @@ signal_less_teardown()
     // existing finalize path is left byte-for-byte as it was.
     if(!signal_less_feature_enabled()) return;
 
-    // Strict order (design requirement 7). Each step is what makes the next final:
+    // Strict order. Each step is what makes the next final:
     //   1. stopping  -> eligibility fails, so no new PENDING is reserved
     //   2. quiesce   -> fences in-flight registration/publication
     //   3. join      -> only the reader creates PENDING->EOP_PROVEN, so after this
@@ -361,7 +361,7 @@ signal_less_teardown()
     // amount of work rather than a moving target. Bounded, and a no-op when the
     // reader never started. On timeout teardown still proceeds: stop_kfd_reader()
     // below is stronger than the fence's abandon, and drain_for_teardown() ledgers
-    // whatever is left (§2.3).
+    // whatever is left.
     wait_for_reader_quiesce();
     stop_kfd_reader();
     const size_t _flushed = flush_deferred_completions();
@@ -410,7 +410,7 @@ signal_less_fence_completions()
     const bool _quiesced = wait_for_reader_quiesce();
     if(!_quiesced)
     {
-        // §2.2 abandon-on-timeout: latch g_abandoned under the EXCLUSIVE gate, which
+        // abandon-on-timeout: latch g_abandoned under the EXCLUSIVE gate, which
         // waits out every in-flight submitter, so none can submit or defer after
         // this. Then leak+ledger the still-PENDING hub entries (a proven already in
         // flight is dropped by hand_off_proven; its id retires normally since the

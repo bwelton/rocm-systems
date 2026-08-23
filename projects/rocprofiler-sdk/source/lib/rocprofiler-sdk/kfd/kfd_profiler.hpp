@@ -53,7 +53,8 @@ init_kfd_profiler();
 void
 shutdown_kfd_profiler();
 
-// Async-signal-safe (one atomic store), so the atfork child handler can call it.
+// Async-signal-safe (atomic stores only, no lock or allocation), so the atfork
+// child handler can call it.
 void
 disable_kfd_dispatch_log();
 

@@ -25,8 +25,6 @@
 #include "lib/common/scope_destructor.hpp"
 #include "lib/rocprofiler-sdk/kfd/correlation_types.hpp"
 
-#include <atomic>
-#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <utility>
@@ -58,10 +56,10 @@ enum class finalize_reason
     bad_interval,    // start >= end, or the repaired interval cannot fit [enqueue, now]
     before_enqueue,  // converted start precedes this dispatch's own enqueue
     after_now,       // converted end is beyond now + the conversion slack
-    stale_interval,  // §3.10: the RAW terminal tick is grossly older/newer than the run
+    stale_interval,  // the RAW terminal tick is grossly older/newer than the run
 };
 
-// §3.10 point 1: bounds on the RAW converted EOP terminal tick (before any swap or
+// bounds on the RAW converted EOP terminal tick (before any swap or
 // shift), rejecting a grossly stale or grossly future record rather than dragging
 // it into [enqueue, now] and emitting it as fresh. Chosen from the tick-conversion
 // resync magnitude (2.0-2.7 ms observed) with generous margin -- these are seconds,
@@ -120,7 +118,7 @@ resolve_finalize(const std::optional<uint64_t>& start_ticks,
     // first: it anchors the record on the timeline even when the START was lost.
     if(!convert(end_ticks, end_ns_out)) return _note(finalize_reason::convert_failed);
 
-    // §3.10 point 1: raw-terminal admission, BEFORE the swap and before any shift.
+    // raw-terminal admission, BEFORE the swap and before any shift.
     // A stale end paired with a fresh start would be hidden by the post-swap
     // placement, and the far-future flag alone would drag an arbitrarily old record
     // into [enqueue, now]. Both bounds are subtractions, so nothing wraps.
@@ -130,7 +128,7 @@ resolve_finalize(const std::optional<uint64_t>& start_ticks,
     if(raw_end_ns > now_ns && raw_end_ns - now_ns > kMaxFutureNs)
         return _note(finalize_reason::stale_interval);
 
-    // Shape (ii), AIPROFSDK-1040: the EOP proved completion but its START was lost
+    // Shape (ii): the EOP proved completion but its START was lost
     // (a firmware START that lost the HWS-connect race, or one overwritten by a ring
     // lap). The dispatch still ran and we know exactly when it finished, so anchor a
     // record at that end -- start seeded to end, widened to a representable interval
@@ -147,7 +145,7 @@ resolve_finalize(const std::optional<uint64_t>& start_ticks,
 
     // Distinct firmware ticks can convert to the same nanosecond for a kernel short
     // enough that the conversion quantizes the interval away; widen it to the
-    // smallest representable one and emit (AIPROFSDK-1041). A start-unknown record
+    // smallest representable one and emit. A start-unknown record
     // (no real start tick) is widened the same way. Identical raw ticks -- firmware
     // reported no duration at all -- are deliberately left equal and fall through to
     // the zero-duration guard below.
@@ -193,13 +191,13 @@ resolve_finalize(const std::optional<uint64_t>& start_ticks,
     {
         _flag(finalize_reason::before_enqueue);
         const uint64_t _shift = enqueue_ts - *start_ns_out;
-        // §3.10 point 3: the shift-up addition is CHECKED, so nothing wraps.
+        // The shift-up addition is CHECKED, so nothing wraps.
         if(_shift > UINT64_MAX - *end_ns_out) return _note(finalize_reason::bad_interval);
         *start_ns_out += _shift;
         *end_ns_out += _shift;
     }
 
-    // §3.10 point 4: the single unconditional postcondition that makes the contract
+    // The single unconditional postcondition that makes the contract
     // true regardless of how the repairs interacted -- a genuinely zero-duration
     // interval, a shift-up that pushed end back past now, or a measured duration
     // exceeding now - enqueue that no shift can satisfy, all drop here.

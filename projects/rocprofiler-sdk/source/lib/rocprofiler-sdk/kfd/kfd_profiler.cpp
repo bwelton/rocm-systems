@@ -83,7 +83,7 @@ state()
     return *_v;
 }
 
-// §3.6(a): a non-constructing peek. With the feature off, the SDK must construct
+// a non-constructing peek. With the feature off, the SDK must construct
 // no profiler_state at all -- so the query/no-op entry points, and the atfork
 // child handler (which must not construct), go through this instead of state().
 profiler_state*
@@ -194,7 +194,7 @@ init_kfd_profiler()
                              st.abi_version,
                              st.supported_gpu_ids.size());
 
-    // §3.6(b): a tool that starts its kernel-dispatch context in tool_init calls
+    // a tool that starts its kernel-dispatch context in tool_init calls
     // start_context BEFORE HSA loads, so the arm there is a guaranteed no-op and
     // the ring is armed only lazily on the first dispatch -- losing the earliest
     // ones. This runs at HSA-table install, gated by the feature and reached only
@@ -215,7 +215,7 @@ shutdown_kfd_profiler()
     // Stop the reader thread before tearing down the KFD session/state.
     stop_kfd_reader();
 
-    // §3.6(a): no-op on a state this process never constructed.
+    // no-op on a state this process never constructed.
     if(auto* st = state_or_null())
     {
         st->available   = false;
@@ -227,8 +227,8 @@ shutdown_kfd_profiler()
 void
 disable_kfd_dispatch_log()
 {
-    // Reached from the atfork child handler, so it MUST NOT construct state
-    // (§3.6(a)): peek, and no-op if this process never created a profiler.
+    // Reached from the atfork child handler, so it MUST NOT construct state; it
+    // peeks and no-ops if this process never created a profiler.
     if(auto* st = state_or_null())
     {
         st->available = false;
@@ -259,7 +259,7 @@ note_kfd_reader_started()
 void
 arm_dispatch_log_sessions()
 {
-    // §3.6(c): the fourth lock-first site (establish_session takes setup_mu with no
+    // the fourth lock-first site (establish_session takes setup_mu with no
     // child-stale test on the way). One choke point: gate the callee here so a
     // forked child never arms an inherited reader.
     if(signal_less_child_stale()) return;

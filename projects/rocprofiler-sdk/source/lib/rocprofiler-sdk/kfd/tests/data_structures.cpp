@@ -40,26 +40,25 @@ TEST(correlation_key, equality_hash_and_per_gpu_scoping)
 {
     // (doorbell_off, dispatch_idx_low32, gpu_id) -- `generation` is deleted; a
     // recycled doorbell is now a distinct window carried beside the key, not a key
-    // field (§1.1(c)).
+    // field.
     auto a = correlation_key{7, 100, 0};
     EXPECT_EQ(a, (correlation_key{7, 100, 0}));
     EXPECT_EQ(correlation_key_hash{}(a), correlation_key_hash{}(correlation_key{7, 100, 0}));
     // GPU id scopes the key; two records with the same slot/index on two GPUs must
-    // never be equal (no cross-agent tick comparison, §0.2).
+    // never be equal (no cross-agent tick comparison).
     auto on_gpu0 = correlation_key{7, 100, 0};
     auto on_gpu1 = correlation_key{7, 100, 1};
     EXPECT_NE(on_gpu0, on_gpu1) << "identical slot/index on two GPUs must not be equal";
     EXPECT_NE(a, (correlation_key{8, 100, 0})) << "different slot";
     EXPECT_NE(a, (correlation_key{7, 101, 0})) << "different dispatch index";
 }
-// Time-as-generation window bookkeeping: open/resolve/close, INV-W's max, the
-// overlap verdict, first_owner, the disable latch, and the page-slot helpers
-// (§5.2, T-U2).
+// Time-as-generation window bookkeeping: open/resolve/close, max, the overlap
+// verdict, first_owner, the disable latch, and the page-slot helpers.
 TEST(DoorbellMap, window_open_resolve_close_and_slot_helpers)
 {
     signal_less_disable_latch().store(false);  // shared process latch; start clean
 
-    {  // T-U2a INV-W max: open(100)/close(200)/open(50) -> W2.t_open == 200
+    {  // max: open(100)/close(200)/open(50) -> W2.t_open == 200
         auto m  = DoorbellMap{};
         auto o1 = m.open_window(0, qid(1), 5, 100);
         ASSERT_TRUE(o1.w);
@@ -72,7 +71,7 @@ TEST(DoorbellMap, window_open_resolve_close_and_slot_helpers)
         EXPECT_EQ(o2.w->t_open, 200u) << "t_open = max(sample, prev.t_close)";
         EXPECT_FALSE(o2.w->first_owner) << "slot had a prior owner";
     }
-    {  // T-U2b overlap: two live owners on one slot -> overlapped, no window opened
+    {  // overlap: two live owners on one slot -> overlapped, no window opened
         auto m  = DoorbellMap{};
         auto o1 = m.open_window(0, qid(1), 5, 100);
         ASSERT_TRUE(o1.w);
@@ -96,7 +95,7 @@ TEST(DoorbellMap, window_open_resolve_close_and_slot_helpers)
         EXPECT_FALSE(m.close_window(qid(9), 300, 0)) << "double close -> nullptr";
         EXPECT_FALSE(m.close_window(qid(404), 1, 0)) << "never-opened -> nullptr";
     }
-    {  // T-U2f first_owner is live.empty(): after many reuses it is false; the
+    {  // first_owner is live.empty(): after many reuses it is false; the
        // predecessor is superseded before the successor opens
         auto m = DoorbellMap{};
         for(int i = 1; i <= 4; ++i)
@@ -109,8 +108,8 @@ TEST(DoorbellMap, window_open_resolve_close_and_slot_helpers)
         ASSERT_TRUE(o.w);
         EXPECT_FALSE(o.w->first_owner) << "slot has had prior owners";
     }
-    {  // T-U2c page geometry: capture and reader agree on the fixed 4 KiB/1024 mask,
-       // now with no page_size parameter, on both 4 KiB and 64 KiB-page hosts (§3.2)
+    {  // page geometry: capture and reader agree on the fixed 4 KiB/1024 mask,
+       // now with no page_size parameter, on both 4 KiB and 64 KiB-page hosts
         EXPECT_EQ(doorbell_off_to_page_slot(4100u), 4u);
         EXPECT_EQ(doorbell_off_to_page_slot(4104u), 8u);
         EXPECT_EQ(doorbell_ptr_to_page_slot(0x7f0000004010ull), 4u);
@@ -119,7 +118,7 @@ TEST(DoorbellMap, window_open_resolve_close_and_slot_helpers)
         EXPECT_EQ(doorbell_ptr_to_page_slot(0x7f0000104010ull), 4u)
             << "64 KiB-page offset still masks to the same 4 KiB slot";
     }
-    {  // §1.1(b): the process-wide disable latch makes resolve() and open_window()
+    {  // the process-wide disable latch makes resolve() and open_window()
        // return nothing everywhere
         auto m = DoorbellMap{};
         m.open_window(0, qid(1), 5, 100);

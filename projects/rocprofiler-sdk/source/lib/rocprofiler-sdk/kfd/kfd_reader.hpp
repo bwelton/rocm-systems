@@ -67,16 +67,11 @@ ensure_reader_session(uint32_t gpu_id);
 bool
 arm_reader_session_early(uint32_t gpu_id);
 
-// Retained starts are processor-thread-owned, so a destroying thread posts a
-// request rather than touching them; results have their own lock and go now.
-void
-request_reader_slot_purge(uint32_t gpu_id, uint32_t doorbell_slot);
-
 // Break the reader out of its poll so it copies now. Safe from any thread.
 void
 nudge_reader();
 
-// The two-stage fence wait (§2.1): Stage 1 waits drain_epoch to advance by 2
+// The two-stage fence wait: Stage 1 waits drain_epoch to advance by 2
 // (advanced only when every session's overflow is drained), proving every record
 // present in the ring at the call was copied AND published into the pipe; Stage 2
 // polls pipe.empty(), proving every such batch was popped and fully processed.

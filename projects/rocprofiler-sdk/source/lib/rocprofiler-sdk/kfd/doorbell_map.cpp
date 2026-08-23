@@ -38,7 +38,7 @@ DoorbellMap::open_window(uint32_t               gpu_id,
                          uint64_t               tick_sample)
 {
     // The process has an owner it never windowed; first_owner is untrustworthy,
-    // so open nothing anywhere for the rest of the process (§1.1(b)).
+    // so open nothing anywhere for the rest of the process.
     if(signal_less_disabled()) return open_result{};
 
     return m_data.wlock([&](map_data& data) -> open_result {
@@ -62,7 +62,7 @@ DoorbellMap::open_window(uint32_t               gpu_id,
         auto w         = std::make_shared<owner_window>();
         w->slot        = slot;
         w->first_owner = first_owner;
-        // The max is load-bearing (INV-W): both clock reads happen outside any
+        // The max is load-bearing: both clock reads happen outside any
         // shared lock, so a create sample can be observed after a later-real-time
         // destroy sample. Flooring at prev.t_close makes disjointness a property
         // of the data, not of the thread schedule.
@@ -110,7 +110,7 @@ DoorbellMap::close_window(rocprofiler_queue_id_t queue_id,
         auto w = it->second;
         data.by_queue.erase(it);
         // t_close is stored LAST, with release, so any thread that observes a
-        // closed window also observes its deadline (§1.1(a)).
+        // closed window also observes its deadline.
         w->gc_deadline_ns = gc_deadline_ns;
         w->t_close.store(tick_sample, std::memory_order_release);
         return w;

@@ -145,7 +145,7 @@ struct env
 
 // An OutT that advances the shared volatile wptr[region] once a chosen number of
 // records have been emplaced -- modelling a producer that laps the reader DURING
-// the copy loop, so the post-copy w2 reload (§3.1(a)) exceeds the w that was
+// the copy loop, so the post-copy w2 reload exceeds the w that was
 // loaded once at the top. Supports the size()/operator[] the back-patch needs.
 struct advancing_out
 {
@@ -323,7 +323,7 @@ TEST(dlog_drain, invalid_geometry_rejected)
     EXPECT_TRUE(rec.pairs.empty());
 }
 
-// Deep overrun: drain resumes at w-region_slots (§3.1(c), not +1), drains the
+// Deep overrun: drain resumes at w-region_slots (not +1), drains the
 // live tail, syncs rptr.
 TEST(dlog_drain, overrun_recovery)
 {
@@ -340,8 +340,8 @@ TEST(dlog_drain, overrun_recovery)
     EXPECT_EQ(e.rec.pairs[std::make_pair(db, 42u)].first, 111u);
 }
 
-// Overrun detection (§3.1(c)): a lap is w-rptr > region_slots, STRICTLY -- exactly
-// full is not an overrun. §3.1(a): at/over full the oldest copied index aliases
+// Overrun detection: a lap is w-rptr > region_slots, STRICTLY -- exactly
+// full is not an overrun. At/over full the oldest copied index aliases
 // the producer's next write target, so it is untrusted and its START is dropped.
 TEST(dlog_drain, overrun_detection_boundaries)
 {
@@ -402,7 +402,7 @@ TEST(dlog_drain, lap_after_the_copy_is_caught_on_the_following_drain)
     EXPECT_GT(e.st.cursors.untrusted_records, 0u);
 }
 
-// §3.1(a) / T3: a producer advancing DURING the copy makes the post-copy w2 reload
+// a producer advancing DURING the copy makes the post-copy w2 reload
 // mark the aliased records untrusted -- the mid-copy verdict race a single w load
 // missed. Here w is captured at 4 (dist 4, no lap), but the producer laps to 11
 // mid-copy, so every copied index aliases its write frontier and is untrusted.
@@ -586,8 +586,8 @@ TEST(dlog_drain, loss_free_verdict)
         EXPECT_EQ(e.st.cursors.overruns, 0u);
         EXPECT_EQ(e.st.cursors.untrusted_records, 0u);
     }
-    // Exactly-full: NOT an overrun (§3.1(c)), but the oldest copied index aliases
-    // the producer's next write target, so it is untrusted (§3.1(a)) and dropped.
+    // Exactly-full: NOT an overrun, but the oldest copied index aliases
+    // the producer's next write target, so it is untrusted and dropped.
     {
         env e(1, 8);
         e.ring.put(0, 0, kRecStart, 1, 4100, 10);
@@ -602,7 +602,7 @@ TEST(dlog_drain, loss_free_verdict)
     }
 }
 
-// §3.1(a): the loss verdict is PER RECORD (the w2 back-patch), not region-wide --
+// the loss verdict is PER RECORD (the w2 back-patch), not region-wide --
 // only the indices the producer's next write target aliases are untrusted.
 TEST(dlog_drain, untrusted_verdict_is_per_record_not_region_wide)
 {
@@ -676,7 +676,7 @@ TEST(dlog_drain, pairing_census_counts_starts_eops_and_overwrites)
     EXPECT_EQ(e.st.pairing.pending_starts.size(), 1u);  // id 7 still waiting
 }
 
-// Tier A (§1.7 / T4d, the headline): a second outstanding START on one raw key
+// Tier A (the headline): a second outstanding START on one raw key
 // makes it AMBIGUOUS; every EOP on the key is then dropped AT THIS LAYER, never
 // paired and never forwarded start-unknown. Falsifies the old unconditional
 // overwrite, which paired E(300) with S(250) -- a wrong-dispatch emission with
@@ -698,7 +698,7 @@ TEST(dlog_drain, same_key_ambiguity_drops_both_eops)
     EXPECT_TRUE(e.st.pairing.pending_starts.empty());  // outstanding drained to 0
 }
 
-// Tier A (§1.7 / T4d(i)): ambiguity is sticky for the whole burst -- three STARTs
+// Tier A: ambiguity is sticky for the whole burst -- three STARTs
 // on one key and two EOPs must emit nothing; the key stays unpairable until
 // outstanding drains.
 TEST(dlog_drain, same_key_ambiguity_is_sticky)
@@ -719,7 +719,7 @@ TEST(dlog_drain, same_key_ambiguity_is_sticky)
     EXPECT_EQ(e.st.pairing.pending_starts.size(), 1u);  // outstanding still 1
 }
 
-// Tier A (§1.7 / R1b): a recycle whose new START arrives while the old START is
+// Tier A: a recycle whose new START arrives while the old START is
 // still retained (across batches) marks the key ambiguous BEFORE any EOP binds,
 // so E_old cannot steal S_new. Both EOPs dropped, never forwarded.
 TEST(dlog_drain, retained_start_recycle_is_ambiguous_across_batches)
@@ -742,7 +742,7 @@ TEST(dlog_drain, retained_start_recycle_is_ambiguous_across_batches)
     EXPECT_TRUE(e.st.pairing.pending_starts.empty());
 }
 
-// Tier A (§1.7 / T4d(iii)): a duplicate START must NOT refresh the key's
+// Tier A: a duplicate START must NOT refresh the key's
 // seen_at_ns, or an unpairable ambiguous key would never age out. It ages from
 // the FIRST START.
 TEST(dlog_drain, ambiguous_key_ages_from_first_start)
@@ -774,25 +774,7 @@ TEST(dlog_drain, ambiguous_key_ages_from_first_start)
     EXPECT_TRUE(st.pending_starts.empty());
 }
 
-// Queue destroy drops only the named page slot's retained starts; idempotent.
-TEST(dlog_drain, erase_slot_drops_only_that_slots_retained_starts)
-{
-    drain_state st;
-    // key = (doorbell_off << 32) | dispatch_id; page slot = doorbell_off & 1023.
-    const uint64_t on_slot_7               = (uint64_t{7} << 32) | 1;
-    const uint64_t also_slot_7             = (uint64_t{1024 + 7} << 32) | 2;  // aliases to slot 7
-    const uint64_t on_slot_8               = (uint64_t{8} << 32) | 3;
-    st.pairing.pending_starts[on_slot_7]   = pair_state::pending_start{100, 1000};
-    st.pairing.pending_starts[also_slot_7] = pair_state::pending_start{200, 1000};
-    st.pairing.pending_starts[on_slot_8]   = pair_state::pending_start{300, 1000};
-    EXPECT_EQ(st.pairing.erase_slot(/*page_slot=*/7, /*slots_per_page=*/1024), 2u);
-    EXPECT_EQ(st.pairing.pending_starts.count(on_slot_7), 0u);
-    EXPECT_EQ(st.pairing.pending_starts.count(also_slot_7), 0u);
-    EXPECT_EQ(st.pairing.pending_starts.count(on_slot_8), 1u);
-    EXPECT_EQ(st.pairing.erase_slot(7, 1024), 0u);  // idempotent
-}
-
-// Per-GPU isolation: shared doorbell+id, an overrun on one, and a slot purge on one.
+// Per-GPU isolation: shared doorbell+id, and an overrun on one.
 TEST(dlog_drain, per_gpu_isolation)
 {
     const uint32_t db = 4100;
@@ -839,27 +821,6 @@ TEST(dlog_drain, per_gpu_isolation)
         EXPECT_EQ(b.cur.lost_records, 0u);
         for(const auto& r : b.batch)
             EXPECT_TRUE(r.loss_free) << "the clean ring's records stay usable";
-    }
-    // A slot purge touches only the owning GPU's pairing state (slots repeat across GPUs).
-    {
-        pair_state     gpu_a;
-        pair_state     gpu_b;
-        const uint64_t on_slot_7        = (uint64_t{7} << 32) | 1;
-        gpu_a.pending_starts[on_slot_7] = pair_state::pending_start{100, 1000};
-        gpu_b.pending_starts[on_slot_7] = pair_state::pending_start{200, 1000};
-        EXPECT_EQ(gpu_a.erase_slot(/*page_slot=*/7, /*slots_per_page=*/1024), 1u);
-        EXPECT_EQ(gpu_a.pending_starts.count(on_slot_7), 0u);
-        EXPECT_EQ(gpu_b.pending_starts.count(on_slot_7), 1u)
-            << "another GPU's retained START on the same slot must survive";
-        EXPECT_EQ(gpu_b.pending_starts[on_slot_7].start_ticks, 200u);
-        auto rec             = recorder{};
-        auto eop             = copied_record{};
-        eop.rec.record_type  = kRecEop;
-        eop.rec.doorbell_off = 7;
-        eop.rec.dispatch_id  = 1;
-        eop.rec.ts_lo        = 400;
-        EXPECT_EQ(pair_records(&eop, 1, gpu_b, 2000, rec.on_record()), 1u);
-        EXPECT_EQ(rec.pairs[std::make_pair(7u, 1u)].first, 200u);
     }
 }
 
@@ -1110,4 +1071,26 @@ TEST(stream_geometry, invalid_layouts_are_rejected)
     mutate("zero_regions", [](stream_geometry& g) { g.num_regions = 0; });
     mutate("too_many_regions", [](stream_geometry& g) { g.num_regions = kMaxRegions + 1; });
     mutate("non_power_of_two_rrc", [](stream_geometry& g) { g.region_record_count = 2047; });
+}
+
+// The rejection reason is reported so the caller can log which check tripped.
+TEST(stream_geometry, rejection_reason_is_reported)
+{
+    const uint64_t buf = kDlogMinRingBytes;
+    auto           ok  = validate_stream_geometry(canonical_geometry(buf, 2), buf, kPage);
+    EXPECT_TRUE(ok.ok);
+    EXPECT_EQ(ok.reason, geometry_reason::ok);
+
+    EXPECT_EQ(validate_stream_geometry(canonical_geometry(buf, 2), buf * 2, kPage).reason,
+              geometry_reason::buffer_size_mismatch);
+
+    auto bad_regions        = canonical_geometry(buf, 2);
+    bad_regions.num_regions = 0;
+    EXPECT_EQ(validate_stream_geometry(bad_regions, buf, kPage).reason,
+              geometry_reason::bad_region_layout);
+
+    auto bad_offset           = canonical_geometry(buf, 2);
+    bad_offset.records_offset = 64;
+    EXPECT_EQ(validate_stream_geometry(bad_offset, buf, kPage).reason,
+              geometry_reason::layout_mismatch);
 }

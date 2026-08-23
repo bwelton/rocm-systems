@@ -35,7 +35,11 @@ namespace rocprofiler
 {
 namespace kfd
 {
-// Absolute monotonic nanoseconds; all deadlines in the KFD path are values of this.
+// Absolute monotonic nanoseconds; all deadlines in the KFD path are values of
+// this. steady_clock (CLOCK_MONOTONIC) is deliberate: the close/GC deadlines are
+// elapsed-time budgets, so they must be immune to CLOCK_REALTIME jumps (NTP step,
+// settimeofday). It is never compared against a GPU tick or a system-domain
+// timestamp -- those live in their own domains and never cross into this one.
 inline uint64_t
 steady_now_ns()
 {
@@ -48,7 +52,7 @@ steady_now_ns()
 // low-32 dispatch index, GPU). The owning owner_window is carried BESIDE the key
 // (on the registration and the hub entry), never in it, because a record cannot
 // reconstruct a window -- time-as-generation resolves the window from the START
-// tick (§1.1(c), §1.4). `generation` is deleted: recycled-doorbell collisions are
+// tick. `generation` is deleted: recycled-doorbell collisions are
 // now representable (the hub's multimap) and resolved by window containment.
 struct correlation_key
 {
@@ -56,7 +60,7 @@ struct correlation_key
     uint32_t dispatch_idx_low32 = 0;
     // Doorbell slots and dispatch indices are per-GPU and both restart from low
     // values, so without this a record from one GPU can match a dispatch on
-    // another. No cross-agent tick comparison ever happens (§0.2).
+    // another. No cross-agent tick comparison ever happens.
     uint32_t gpu_id = 0;
 
     bool operator==(const correlation_key& rhs) const
@@ -72,14 +76,18 @@ struct correlation_key
 // the CLOCK_MONOTONIC SYSTEM domain (common::timestamp_ns(), the domain
 // hsa_amd_profiling_convert_tick_to_system_domain targets) -- NOT the GPU tick
 // domain the owner windows compare in, which is raw-tick-only and immune to
-// resync (§1.2). Tick-to-system-domain conversion re-syncs periodically, so a
-// just-completed dispatch's converted end measures 2.0-2.7 ms AFTER a `now`
-// sampled right behind it on gfx1201; a hard `end <= now` would discard every
-// valid record. 100 ms keeps margin over that. Used by the after_now flag in the
-// finalizer; the harder raw-terminal bounds are kMaxStaleNs/kMaxFutureNs (§3.10).
+// resync. Tick-to-system-domain conversion re-syncs periodically, so a
+// just-completed dispatch's converted end can measure a few ms AFTER a `now`
+// sampled right behind it (low single-digit ms observed in practice); a hard
+// `end <= now` would discard every valid record. 100 ms keeps a wide margin over
+// that. This is NOT a correctness threshold: it only raises the after_now
+// diagnostic flag. Emission is gated by the finalizer's own postcondition, which
+// unconditionally shifts end down to `now`, so the exact value is not
+// safety-critical -- too small only over-flags, too large only under-flags. The
+// hard raw-terminal rejects are kMaxStaleNs/kMaxFutureNs (seconds).
 constexpr uint64_t kKfdFutureSlackNs = 100'000'000;  // 100 ms
 
-// kfd_time_is_sane is deleted (§3.10): its role -- "is this interval usable" -- is
+// kfd_time_is_sane is deleted: its role -- "is this interval usable" -- is
 // now the finalizer's own unconditional postcondition (result_ready requires
 // enqueue <= start < end <= now), at a tighter bound than this helper's slack.
 

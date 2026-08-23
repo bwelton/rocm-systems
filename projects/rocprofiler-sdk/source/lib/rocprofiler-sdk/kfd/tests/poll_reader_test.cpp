@@ -179,3 +179,36 @@ TEST(stream_pollin, control_fd_ignored)
                          {.fd = 1, .events = POLLIN, .revents = POLLIN}};
     EXPECT_FALSE(any_stream_pollin(backstop, 1)) << "backstop polls control only";
 }
+
+// A stream stuck at POLLERR (no POLLIN) must feed the empty-wake backstop, so the
+// reader falls back to a timeout-only wait instead of spinning: poll() returns
+// POLLERR immediately every pass. any_stream_pollin misses it (no POLLIN bit), so
+// any_stream_error is the second signal that keeps the backstop reachable.
+TEST(stream_error, pollerr_feeds_backstop)
+{
+    // POLLERR only, no POLLIN: any_stream_pollin misses it, any_stream_error sees it.
+    pollfd err_only[] = {{.fd = 0, .events = POLLIN, .revents = 0},
+                         {.fd = 1, .events = POLLIN, .revents = POLLERR}};
+    EXPECT_FALSE(any_stream_pollin(err_only, 2)) << "POLLERR is not POLLIN";
+    EXPECT_TRUE(any_stream_error(err_only, 2)) << "POLLERR on a stream";
+
+    // The control fd is never a stream error, even if it somehow reported POLLERR.
+    pollfd ctrl_err[] = {{.fd = 0, .events = POLLIN, .revents = POLLERR}};
+    EXPECT_FALSE(any_stream_error(ctrl_err, 1)) << "control slot excluded";
+
+    // No error present.
+    pollfd clean[] = {{.fd = 0, .events = POLLIN, .revents = POLLIN},
+                      {.fd = 1, .events = POLLIN, .revents = POLLIN}};
+    EXPECT_FALSE(any_stream_error(clean, 2)) << "no POLLERR";
+
+    // A later stream in error while an earlier one is idle.
+    pollfd second_err[] = {{.fd = 0, .events = POLLIN, .revents = 0},
+                           {.fd = 1, .events = POLLIN, .revents = 0},
+                           {.fd = 2, .events = POLLIN, .revents = POLLERR}};
+    EXPECT_TRUE(any_stream_error(second_err, 3)) << "second stream in error";
+
+    // Backstop-tripped shape: only the control fd is polled (count == 1).
+    pollfd backstop[] = {{.fd = 0, .events = POLLIN, .revents = 0},
+                         {.fd = 1, .events = POLLIN, .revents = POLLERR}};
+    EXPECT_FALSE(any_stream_error(backstop, 1)) << "backstop polls control only";
+}

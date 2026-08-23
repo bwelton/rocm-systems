@@ -77,8 +77,16 @@ constexpr int kEventfdFlags = EFD_CLOEXEC | EFD_NONBLOCK;
 // Deep enough that a brief processor stall does not force the copier to drop.
 constexpr size_t kBatchPipeDepth = 16;
 
-// Upper bound on armed GPUs. One session per GPU that supports dispatch-log.
-constexpr size_t kMaxSessions = 8;
+// Upper bound on armed GPUs. One session per stream-capable KFD node -- and a
+// partitioned GPU exposes one node PER compute partition, so the bound must cover
+// the densest current configuration: 8 physical GPUs in CPX mode (8 partitions
+// each) = 64 nodes. Nodes are armed in ascending gpu_id order, so if a future
+// system still exceeds this, the survivors are the lowest gpu_ids deterministically
+// rather than hash-order. Sizing this exactly to the discovered node count would
+// remove the cap entirely but requires reader_state::sessions to become a
+// once-sized heap buffer (dlog_session holds a std::atomic, so it must be
+// constructed in place, never moved) reserved before the reader thread starts.
+constexpr size_t kMaxSessions = 64;
 
 // Aging cadences. A deposited result is normally taken within milliseconds; an
 // unmatched start belongs to a dispatch whose eop never arrived.
@@ -189,6 +197,11 @@ struct dlog_session
     // then removed from the active poll set so a sticky HUP cannot spin poll().
     // Reader thread only; no cross-thread reader depends on it.
     bool quarantined = false;
+
+    // Edge trigger for the recoverable-reset (POLLERR) warning: logged once when
+    // the stream enters the error state, cleared when a real poll of it shows no
+    // error, so a sticky POLLERR does not spam the log. Reader thread only.
+    bool pollerr_active = false;
 };
 
 struct reader_state
@@ -417,6 +430,7 @@ teardown_session(dlog_session* s)
     s->overflow.clear();
     s->overflow_warned = false;
     s->quarantined     = false;
+    s->pollerr_active  = false;
 
     if(s->smap != MAP_FAILED)
     {
@@ -954,17 +968,19 @@ reader_loop()
         // drain still copies nothing.
 
         // A control-eventfd nudge is not a spin symptom, so only a STREAM pollfd that
-        // reported POLLIN feeds the backstop. During a tripped backstop only the
-        // control slot is polled, so every stream revents stays 0 and this is false.
-        const bool _stream_pollin = any_stream_pollin(fds.data(), fds.size());
+        // reported POLLIN -- or POLLERR, which poll() returns immediately every pass
+        // until the reset clears -- feeds the backstop. During a tripped backstop only
+        // the control slot is polled, so every stream revents stays 0 and this is false.
+        const bool _stream_wake =
+            any_stream_pollin(fds.data(), fds.size()) || any_stream_error(fds.data(), fds.size());
         if(st.any_session_ready.load(std::memory_order_acquire))
         {
             const uint64_t _copied = drain_sessions_bounded(st);
             total_seen += _copied;
 
-            // Count a stream-readable wake that copied nothing toward the spin backstop;
-            // any progress (or a plain timeout scan) resets it and clears the fallback.
-            if(_stream_pollin && _copied == 0)
+            // Count a stream wake that copied nothing toward the spin backstop; any
+            // progress (or a plain timeout scan) resets it and clears the fallback.
+            if(_stream_wake && _copied == 0)
             {
                 ++empty_wakes;
                 ROCP_WARNING_IF(!backstop_warned && empty_wake_backstop_tripped(empty_wakes))
@@ -994,19 +1010,34 @@ reader_loop()
         for(size_t k = kFirstStreamPollSlot; k < fds.size(); ++k)
         {
             const terminal_action _act = classify_terminal_revents(fds[k].revents);
-            if(_act == terminal_action::none) continue;
-            auto& _s = st.sessions[slot_of[k - kFirstStreamPollSlot]];
+            auto&                 _s   = st.sessions[slot_of[k - kFirstStreamPollSlot]];
             if(_s.quarantined) continue;
+
+            if(_act == terminal_action::none)
+            {
+                // A real poll of this stream showing no error clears the edge trigger
+                // so a later POLLERR logs again. A tripped backstop polls only the
+                // control fd (stream revents were zeroed), so that is not recovery.
+                if(!_backstop) _s.pollerr_active = false;
+                continue;
+            }
 
             if(_act == terminal_action::keep_live)
             {
-                // Recoverable reset: describe it but keep the stream live.
-                log_stream_status(_s);
-                ROCP_WARNING << fmt::format(
-                    "KFD dispatch-log: gpu_id={} stream POLLERR (revents=0x{:x}); treating as a "
-                    "recoverable reset, stream kept live",
-                    _s.gpu_id,
-                    static_cast<unsigned>(fds[k].revents));
+                // Recoverable reset: describe it ONCE per episode -- POLLERR is
+                // returned by poll() every pass, so an unlatched warning would spin
+                // the log -- then keep the stream live. The wake already fed the
+                // empty-wake backstop above, which bounds the CPU cost.
+                if(!_s.pollerr_active)
+                {
+                    log_stream_status(_s);
+                    ROCP_WARNING << fmt::format(
+                        "KFD dispatch-log: gpu_id={} stream POLLERR (revents=0x{:x}); treating as "
+                        "a recoverable reset, stream kept live",
+                        _s.gpu_id,
+                        static_cast<unsigned>(fds[k].revents));
+                    _s.pollerr_active = true;
+                }
                 continue;
             }
 
@@ -1162,9 +1193,15 @@ start_kfd_reader()
     st.stop.store(false, std::memory_order_release);
     st.reader_done.store(false, std::memory_order_release);
 
-    // Construct every TU-local singleton here, off the reader's hot path: a
-    // first-use allocation inside the drain loop would stall the ring read and
-    // can turn into an overrun.
+    // Force-construct the singletons the reader/processor hot paths touch here,
+    // BEFORE the worker threads exist, so a first-use allocation cannot stall the
+    // ring read and turn into an overrun. state() was already constructed at the
+    // top of this function; overrun_reported() is the other one on the drain path.
+    // Doing it from this one thread before the workers start also means their init
+    // needs no cross-thread barrier -- construction strictly happens-before either
+    // worker runs. (The downstream signal-less singletons the processor reaches on
+    // a proven completion are constructed lazily, but they run off the pipe, not
+    // the ring, so a first-use allocation there cannot cause an overrun.)
     overrun_reported();
 
     // Processor first: it must be ready to consume before the reader can publish,

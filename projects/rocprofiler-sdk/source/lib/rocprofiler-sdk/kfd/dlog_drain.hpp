@@ -412,6 +412,10 @@ pair_records(const copied_record* records,
                 out.doorbell_off = rec.doorbell_off;
                 out.dispatch_id  = rec.dispatch_id;
                 out.end_ticks    = ts;
+                // Only the EOP's loss_free is needed, not eop.loss_free &&
+                // start.loss_free: a START is retained above only after clearing the
+                // same !loss_free guard, so the paired START is always loss_free. A
+                // lossy START is instead dropped, and its EOP arrives start-unknown.
                 out.loss_free    = records[i].loss_free;
                 out.start_ticks  = it->second.start_ticks;
                 out.start_known  = true;

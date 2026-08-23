@@ -36,11 +36,13 @@
 
 #include <fmt/core.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <string>
 #include <unordered_set>
+#include <vector>
 
 #include <dirent.h>
 #include <fcntl.h>
@@ -70,6 +72,11 @@ struct profiler_state
     std::atomic<bool>            probe_ok    = {false};
     std::atomic<bool>            available   = {false};
     uint32_t                     abi_version = 0;
+    // Populated ONCE in init_kfd_profiler(), which runs inside interposition_init()
+    // before the HSA API table is installed -- so before any queue creation or
+    // context start can read it. Immutable and read-only thereafter, which is why
+    // the lock-free reads (gpu_supports_dispatch_log, arm_dispatch_log_sessions)
+    // need no mutex: the single write happens-before every read.
     std::unordered_set<uint32_t> supported_gpu_ids;
 };
 
@@ -270,8 +277,15 @@ arm_dispatch_log_sessions()
     // Arming a GPU the application never dispatches on is harmless -- its ring
     // stays empty -- and is the only way to be ready for whichever it does use.
     // Sessions are independent, so one GPU's failure never affects another.
+    //
+    // Arm in ascending gpu_id order, not the unordered_set's hash order: if the
+    // session cap is ever reached (many partitioned GPUs), the survivors are then a
+    // deterministic set (the lowest gpu_ids) instead of implementation-defined.
+    auto _ordered = std::vector<uint32_t>(st.supported_gpu_ids.begin(), st.supported_gpu_ids.end());
+    std::sort(_ordered.begin(), _ordered.end());
+
     size_t _armed = 0;
-    for(uint32_t _gpu_id : st.supported_gpu_ids)
+    for(uint32_t _gpu_id : _ordered)
     {
         if(arm_reader_session_early(_gpu_id)) ++_armed;
     }

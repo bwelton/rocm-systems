@@ -47,6 +47,13 @@ namespace rocprofiler
 {
 namespace kfd
 {
+// Process-lifetime singleton. The signal-less feature attaches once per process
+// (init_kfd_profiler runs from the single interposition_init) and tears down at
+// finalize; it is never re-attached. The hub's m_* fields are therefore not reset
+// between attaches -- there is no second attach -- and after teardown the
+// process-wide disable latch keeps the hub inert. If the SDK ever grows a
+// re-attach path, this singleton and the OwnerRegistry/disable-latch it partners
+// with would need an explicit reset; today that is deliberately unsupported.
 signal_less_hub_t&
 signal_less_hub()
 {

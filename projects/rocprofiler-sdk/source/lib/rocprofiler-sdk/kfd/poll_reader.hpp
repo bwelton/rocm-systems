@@ -155,6 +155,19 @@ any_stream_pollin(const pollfd* fds, size_t count)
     return false;
 }
 
+// Whether any STREAM pollfd reported POLLERR. poll() reports POLLERR without
+// waiting, so a stream stuck at POLLERR wakes the reader immediately every pass
+// while copying nothing -- exactly the spin the empty-wake backstop bounds. It
+// therefore feeds the backstop alongside POLLIN. POLLHUP/POLLNVAL are excluded:
+// those are quarantined out of the poll set after one drain, so they self-limit.
+inline bool
+any_stream_error(const pollfd* fds, size_t count)
+{
+    for(size_t k = kFirstStreamPollSlot; k < count; ++k)
+        if((fds[k].revents & POLLERR) != 0) return true;
+    return false;
+}
+
 // Spin backstop for a sticky level trigger. `empty_wakes` is how many consecutive
 // pre-timeout wakes have copied nothing. Once it passes kMaxConsecutiveEmptyWakes
 // the reader must stop trusting the level trigger and wait on the timeout only,

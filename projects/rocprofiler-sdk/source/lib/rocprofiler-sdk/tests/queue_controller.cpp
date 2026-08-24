@@ -42,8 +42,8 @@ TEST(queue_controller, capture_doorbell_key)
     auto db_sig                  = amd_signal_t{};
     db_sig.kind                  = AMD_SIGNAL_KIND_DOORBELL;
     db_sig.hardware_doorbell_ptr = &doorbell;
-    const uint32_t want_slot     = kfd::doorbell_ptr_to_page_slot(
-        reinterpret_cast<uint64_t>(&doorbell));
+    const uint32_t want_slot =
+        kfd::doorbell_ptr_to_page_slot(reinterpret_cast<uint64_t>(&doorbell));
     // has_queue=false models "no intercept queue"; sig=nullptr models a null doorbell signal.
     struct tc
     {

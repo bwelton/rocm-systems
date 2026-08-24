@@ -235,26 +235,38 @@ TEST(spin_backstop, sticky_pollerr_latches_until_progress)
     for(int i = 0; i <= kMaxConsecutiveEmptyWakes; ++i)
     {
         ASSERT_FALSE(trip()) << "not tripped yet at " << i;
-        wakes = next_empty_wakes(wakes, /*unproductive=*/true, /*copied_any=*/false,
-                                 /*timed_out=*/false, /*backstop_tripped=*/trip());
+        wakes = next_empty_wakes(wakes,
+                                 /*unproductive=*/true,
+                                 /*copied_any=*/false,
+                                 /*timed_out=*/false,
+                                 /*backstop_tripped=*/trip());
     }
     ASSERT_TRUE(trip()) << "tripped once past the threshold";
 
     // Now tripped: control-only timeouts (backstop_tripped=true, copied 0) must HOLD
     // the latch. The old code reset here, re-bursting ~100 Hz.
     for(int i = 0; i < 1000; ++i)
-        wakes = next_empty_wakes(wakes, /*unproductive=*/false, /*copied_any=*/false,
-                                 /*timed_out=*/true, /*backstop_tripped=*/true);
+        wakes = next_empty_wakes(wakes,
+                                 /*unproductive=*/false,
+                                 /*copied_any=*/false,
+                                 /*timed_out=*/true,
+                                 /*backstop_tripped=*/true);
     EXPECT_TRUE(trip()) << "a tripped-backstop timeout must not clear the latch";
 
     // Real copy progress clears it -> the stream is polled again next pass.
-    wakes = next_empty_wakes(wakes, /*unproductive=*/false, /*copied_any=*/true,
-                             /*timed_out=*/false, /*backstop_tripped=*/true);
+    wakes = next_empty_wakes(wakes,
+                             /*unproductive=*/false,
+                             /*copied_any=*/true,
+                             /*timed_out=*/false,
+                             /*backstop_tripped=*/true);
     EXPECT_FALSE(trip()) << "copy progress clears the latch";
 
     // A GENUINE idle timeout (stream polled, did not fire) also clears it.
     wakes = 5;
-    wakes = next_empty_wakes(wakes, /*unproductive=*/false, /*copied_any=*/false,
-                             /*timed_out=*/true, /*backstop_tripped=*/false);
+    wakes = next_empty_wakes(wakes,
+                             /*unproductive=*/false,
+                             /*copied_any=*/false,
+                             /*timed_out=*/true,
+                             /*backstop_tripped=*/false);
     EXPECT_EQ(wakes, 0) << "an untripped idle timeout is real evidence the spin cleared";
 }

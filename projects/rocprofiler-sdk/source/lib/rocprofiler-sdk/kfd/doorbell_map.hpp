@@ -101,7 +101,7 @@ using window_ptr = std::shared_ptr<owner_window>;
 
 struct open_result
 {
-    window_ptr w         = {};
+    window_ptr w          = {};
     bool       overlapped = false;  // two live owners on one slot
 };
 
@@ -159,7 +159,7 @@ public:
 private:
     struct map_data
     {
-        std::unordered_map<uint64_t /*queue handle*/, window_ptr>       by_queue;
+        std::unordered_map<uint64_t /*queue handle*/, window_ptr> by_queue;
         // Keyed by (gpu_id, doorbell_slot); time-ordered, pruned in open_window.
         std::map<std::pair<uint32_t, uint32_t>, std::vector<window_ptr>> by_slot;
     };

@@ -164,7 +164,9 @@ TEST(DispatchHub, resolution_rule)
        // record resolves into the window that contains its START tick.
         auto hub = hub_t{};
         ASSERT_TRUE(register_win(hub, K, mk_window(5, 100, 200), /*corr_id=*/10));
-        ASSERT_TRUE(register_win(hub, K, mk_window(5, 200, kWindowOpen, /*first=*/false),
+        ASSERT_TRUE(register_win(hub,
+                                 K,
+                                 mk_window(5, 200, kWindowOpen, /*first=*/false),
                                  /*corr_id=*/20));
         auto old = end_start(hub, K, /*start=*/150, /*end=*/210);
         ASSERT_TRUE(old.has_value());
@@ -199,40 +201,39 @@ TEST(DispatchHub, resolution_rule)
         EXPECT_TRUE(end_start(hub, K, /*start=*/199, 300).has_value()) << "inside predecessor";
         EXPECT_TRUE(end_start(hub, K, /*start=*/201, 300).has_value()) << "inside successor";
     }
-    {  // unknown-START needs sole candidate && first_owner && !superseded.
-        {
-            auto hub = hub_t{};
-            ASSERT_TRUE(register_win(hub, K, mk_window(5, 100)));  // first_owner, not superseded
-            EXPECT_TRUE(end_nostart(hub, K, 300).has_value()) << "sole first-owner accepts";
-        }
-        {  // superseded -> drop
-            auto hub = hub_t{};
-            ASSERT_TRUE(register_win(hub, K, mk_window(5, 100, kWindowOpen, true, /*superseded=*/true)));
-            EXPECT_FALSE(end_nostart(hub, K, 300).has_value());
-        }
-        {  // not first_owner (predecessor existed, since pruned) -> drop
-            auto hub = hub_t{};
-            ASSERT_TRUE(register_win(hub, K, mk_window(5, 100, kWindowOpen, /*first=*/false)));
-            EXPECT_FALSE(end_nostart(hub, K, 300).has_value());
-        }
-        {  // two candidates -> drop
-            auto hub = hub_t{};
-            ASSERT_TRUE(register_win(hub, K, mk_window(5, 100, 200)));
-            ASSERT_TRUE(register_win(hub, K, mk_window(5, 200), /*corr_id=*/2));
-            EXPECT_FALSE(end_nostart(hub, K, 300).has_value());
-        }
-    }
-    {  // a contained START with end < start is dropped (free sanity check).
-        auto hub = hub_t{};
-        ASSERT_TRUE(register_win(hub, K, mk_window(5, 100, 200)));
-        EXPECT_FALSE(end_start(hub, K, /*start=*/150, /*end=*/140).has_value());
-    }
-    {  // An EOP with no candidate at all is rejected, never cached.
-        auto hub = hub_t{};
-        EXPECT_FALSE(end_start(hub, K, 150, 200).has_value());
-        ASSERT_TRUE(register_win(hub, K, mk_window(5, 100, 200)));
-        EXPECT_TRUE(end_start(hub, K, 150, 200).has_value()) << "fresh record, not a cached stale";
-    }
+    {// unknown-START needs sole candidate && first_owner && !superseded.
+     {auto hub = hub_t{};
+    ASSERT_TRUE(register_win(hub, K, mk_window(5, 100)));  // first_owner, not superseded
+    EXPECT_TRUE(end_nostart(hub, K, 300).has_value()) << "sole first-owner accepts";
+}
+{  // superseded -> drop
+    auto hub = hub_t{};
+    ASSERT_TRUE(register_win(hub, K, mk_window(5, 100, kWindowOpen, true, /*superseded=*/true)));
+    EXPECT_FALSE(end_nostart(hub, K, 300).has_value());
+}
+{  // not first_owner (predecessor existed, since pruned) -> drop
+    auto hub = hub_t{};
+    ASSERT_TRUE(register_win(hub, K, mk_window(5, 100, kWindowOpen, /*first=*/false)));
+    EXPECT_FALSE(end_nostart(hub, K, 300).has_value());
+}
+{  // two candidates -> drop
+    auto hub = hub_t{};
+    ASSERT_TRUE(register_win(hub, K, mk_window(5, 100, 200)));
+    ASSERT_TRUE(register_win(hub, K, mk_window(5, 200), /*corr_id=*/2));
+    EXPECT_FALSE(end_nostart(hub, K, 300).has_value());
+}
+}
+{  // a contained START with end < start is dropped (free sanity check).
+    auto hub = hub_t{};
+    ASSERT_TRUE(register_win(hub, K, mk_window(5, 100, 200)));
+    EXPECT_FALSE(end_start(hub, K, /*start=*/150, /*end=*/140).has_value());
+}
+{  // An EOP with no candidate at all is rejected, never cached.
+    auto hub = hub_t{};
+    EXPECT_FALSE(end_start(hub, K, 150, 200).has_value());
+    ASSERT_TRUE(register_win(hub, K, mk_window(5, 100, 200)));
+    EXPECT_TRUE(end_start(hub, K, 150, 200).has_value()) << "fresh record, not a cached stale";
+}
 }
 
 // admissibility -- across a closed window yes, onto an open one no, onto
@@ -377,9 +378,10 @@ TEST(DispatchHub, recycle_maps_each_start_to_its_own_window)
     }
     {
         auto batch = std::vector<hub_t::registration>{};
-        batch.emplace_back(
-            reg_of(K, mk_window(5, 200, kWindowOpen, /*first=*/false), /*corr_id=*/20,
-                   /*payload_id=*/2));
+        batch.emplace_back(reg_of(K,
+                                  mk_window(5, 200, kWindowOpen, /*first=*/false),
+                                  /*corr_id=*/20,
+                                  /*payload_id=*/2));
         ASSERT_TRUE(hub.register_batch(std::move(batch)));
     }
     EXPECT_EQ(hub.pending_count(), 2u) << "both recycled owners live at once";
@@ -489,8 +491,8 @@ TEST(DispatchHub, concurrent_quarantine_and_completion_stay_consistent)
         for(uint32_t s = 0; s < kSlots; ++s)
             hub.quarantine_slot(0, s);
     }};
-    auto prover = std::atomic<uint32_t>{0};
-    auto reader = std::thread{[&hub, &prover]() {
+    auto prover    = std::atomic<uint32_t>{0};
+    auto reader    = std::thread{[&hub, &prover]() {
         for(uint32_t s = 0; s < kSlots; ++s)
             if(end_nostart(hub, key_of(s, 1), 300).has_value()) ++prover;
     }};
@@ -541,13 +543,13 @@ TEST(DispatchHub, concurrent_close_publish_and_resolve)
 TEST(DispatchHub, concurrent_disable_drain_vs_register)
 {
     reset_disable();
-    constexpr uint32_t N   = 512;
-    auto               hub = hub_t{};
+    constexpr uint32_t N         = 512;
+    auto               hub       = hub_t{};
     auto               registrar = std::thread{[&]() {
         for(uint32_t i = 0; i < N; ++i)
             register_win(hub, key_of(1, i), mk_window(1, 100), /*corr_id=*/i + 1);
     }};
-    auto disabler = std::thread{[&]() {
+    auto               disabler  = std::thread{[&]() {
         signal_less_disable_latch().store(true, std::memory_order_release);
         hub.drain_for_teardown();
     }};

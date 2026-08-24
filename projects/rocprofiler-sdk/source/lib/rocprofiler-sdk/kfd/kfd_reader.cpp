@@ -577,8 +577,7 @@ process_batch(processor_state& proc, const record_batch& batch)
             // ever match a dispatch enqueued on the same GPU. No generation.
             auto key =
                 correlation_key{doorbell_off_to_page_slot(rec.doorbell_off), rec.dispatch_id, _gpu};
-            auto _start =
-                rec.start_known ? std::optional<uint64_t>{rec.start_ticks} : std::nullopt;
+            auto _start = rec.start_known ? std::optional<uint64_t>{rec.start_ticks} : std::nullopt;
 
             // Signal-less: this EOP IS the completion event. The hub selects the
             // entry whose window contains the START tick.
@@ -849,8 +848,7 @@ drain_sessions_bounded(reader_state& st)
         // Stage 1: advance drain_epoch only when every live session's overflow
         // is drained into the pipe, so the fence's +2 proves pre-request records
         // were PUBLISHED into the pipe, not merely copied into an overflow deque.
-        if(all_live_overflow_empty(st))
-            st.drain_epoch.fetch_add(1, std::memory_order_release);
+        if(all_live_overflow_empty(st)) st.drain_epoch.fetch_add(1, std::memory_order_release);
         if(_copied == 0) break;
     }
     for(size_t i = 0, _n = st.session_count.load(std::memory_order_acquire); i < _n; ++i)
@@ -906,11 +904,11 @@ reader_loop()
     ROCP_INFO << fmt::format("KFD dispatch-log reader: poll timeout {} ms", _timeout_ms);
 
     // Rebuilt only when pollset_generation changes; steady state reuses these.
-    auto     fds           = std::vector<pollfd>{};
-    auto     slot_of       = std::vector<size_t>{};
-    uint64_t built_gen     = build_pollfds(st, fds, slot_of);
-    uint64_t total_seen    = 0;
-    uint64_t last_log_ns   = common::timestamp_ns();
+    auto     fds         = std::vector<pollfd>{};
+    auto     slot_of     = std::vector<size_t>{};
+    uint64_t built_gen   = build_pollfds(st, fds, slot_of);
+    uint64_t total_seen  = 0;
+    uint64_t last_log_ns = common::timestamp_ns();
 
     // Sticky-EPOLLIN spin backstop: consecutive pre-timeout wakes that copied
     // nothing. Past the threshold the reader stops trusting the stream-fd level
@@ -1304,7 +1302,8 @@ wait_for_reader_quiesce(uint64_t timeout_ns)
                 "KFD dispatch-log fence: Stage 1 made no qualifying progress (drain_epoch delta "
                 "{}){}",
                 st.drain_epoch.load(std::memory_order_acquire) - _start,
-                st.reader_unavailable.load(std::memory_order_acquire) ? ", reader unavailable" : "");
+                st.reader_unavailable.load(std::memory_order_acquire) ? ", reader unavailable"
+                                                                      : "");
             return false;
         }
         nudge_reader();
@@ -1322,7 +1321,8 @@ wait_for_reader_quiesce(uint64_t timeout_ns)
         {
             ROCP_WARNING << fmt::format(
                 "KFD dispatch-log fence: Stage 2 did not reach an empty pipe{}",
-                st.reader_unavailable.load(std::memory_order_acquire) ? ", reader unavailable" : "");
+                st.reader_unavailable.load(std::memory_order_acquire) ? ", reader unavailable"
+                                                                      : "");
             return false;
         }
         std::this_thread::sleep_for(std::chrono::microseconds{200});

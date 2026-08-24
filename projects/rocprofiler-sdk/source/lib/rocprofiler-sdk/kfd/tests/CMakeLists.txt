@@ -156,7 +156,8 @@ set(ROCPROFILER_LIB_KFD_FEATURE_OFF_TEST_SOURCES feature_off_test.cpp)
 
 add_executable(kfd-dlog-feature-off)
 
-target_sources(kfd-dlog-feature-off PRIVATE ${ROCPROFILER_LIB_KFD_FEATURE_OFF_TEST_SOURCES})
+target_sources(kfd-dlog-feature-off
+               PRIVATE ${ROCPROFILER_LIB_KFD_FEATURE_OFF_TEST_SOURCES})
 
 target_link_libraries(
     kfd-dlog-feature-off

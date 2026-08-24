@@ -64,10 +64,10 @@ struct stream_geometry
 // (which has the singletons) turns it into a warning.
 enum class geometry_reason
 {
-    ok,                   // accepted
-    buffer_size_mismatch, // kernel buffer_size != the size we requested
-    bad_region_layout,    // num_regions out of range, or region_record_count not a power of two
-    layout_mismatch,      // an offset, the record count, the mmap size, or region disjointness
+    ok,                    // accepted
+    buffer_size_mismatch,  // kernel buffer_size != the size we requested
+    bad_region_layout,     // num_regions out of range, or region_record_count not a power of two
+    layout_mismatch,       // an offset, the record count, the mmap size, or region disjointness
 };
 
 inline const char*

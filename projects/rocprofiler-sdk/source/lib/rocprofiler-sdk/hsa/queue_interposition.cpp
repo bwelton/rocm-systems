@@ -767,9 +767,13 @@ write_interceptor(Queue*                                queue,
         // packets in a batch share one queue, hence one owner_window.
         auto            _signal_less_keys   = std::vector<std::optional<kfd::correlation_key>>{};
         kfd::window_ptr _signal_less_window = {};
-        const bool      _signal_less_batch  = signal_less_batch_eligible(
-            queue, _packets, _num_packets, _base_pkt_index, &_signal_less_keys, &_signal_less_window);
-        auto _signal_less_regs = std::vector<kfd::signal_less_hub_t::registration>{};
+        const bool      _signal_less_batch  = signal_less_batch_eligible(queue,
+                                                                   _packets,
+                                                                   _num_packets,
+                                                                   _base_pkt_index,
+                                                                   &_signal_less_keys,
+                                                                   &_signal_less_window);
+        auto            _signal_less_regs   = std::vector<kfd::signal_less_hub_t::registration>{};
 
         // Searching across all the packets given during this write
         for(size_t i = 0; i < _num_packets; ++i)
@@ -1071,8 +1075,8 @@ close_admission_and_snapshot(const hsa_queue_t* queue)
     auto state = lookup_queue_state(queue, /*create_if_missing=*/false);
     if(!state) return 0;
     auto lk                 = std::lock_guard<std::mutex>{state->gate_lock};
-    state->admission_closed = true;    // SW-2: no later batch can register
-    return state->next_submit_pos;     // snapshot, ordered by this same lock
+    state->admission_closed = true;  // SW-2: no later batch can register
+    return state->next_submit_pos;   // snapshot, ordered by this same lock
 }
 
 bool

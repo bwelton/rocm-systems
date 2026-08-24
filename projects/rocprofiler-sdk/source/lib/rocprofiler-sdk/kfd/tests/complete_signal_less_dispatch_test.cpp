@@ -355,15 +355,30 @@ TEST(complete_signal_less_dispatch, grossly_stale_or_future_raw_terminal_is_reje
     };
     const row rows[] = {
         // raw_end 4 s before enqueue -> stale (subtraction, no wrap).
-        {std::nullopt, 1'000'000'000, 5'000'000'000, 6'000'000'000,
-         finalize_outcome::completed_no_timing, finalize_reason::stale_interval, "grossly stale"},
+        {std::nullopt,
+         1'000'000'000,
+         5'000'000'000,
+         6'000'000'000,
+         finalize_outcome::completed_no_timing,
+         finalize_reason::stale_interval,
+         "grossly stale"},
         // raw_end 4 s past now -> stale.
-        {std::optional<uint64_t>{5'000'000'000}, 5'000'000'000, 0, 1'000'000'000,
-         finalize_outcome::completed_no_timing, finalize_reason::stale_interval, "grossly future"},
+        {std::optional<uint64_t>{5'000'000'000},
+         5'000'000'000,
+         0,
+         1'000'000'000,
+         finalize_outcome::completed_no_timing,
+         finalize_reason::stale_interval,
+         "grossly future"},
         // exactly at the future bound (raw_end - now == kMaxFutureNs) is NOT
         // rejected (strict >), so it clamps in and emits.
-        {std::optional<uint64_t>{1}, 2'000'000'000, 0, 1'000'000'000,
-         finalize_outcome::result_ready, finalize_reason::after_now, "future bound is inclusive"},
+        {std::optional<uint64_t>{1},
+         2'000'000'000,
+         0,
+         1'000'000'000,
+         finalize_outcome::result_ready,
+         finalize_reason::after_now,
+         "future bound is inclusive"},
     };
     for(const auto& tc : rows)
     {
@@ -412,11 +427,10 @@ TEST(complete_signal_less_dispatch, conversion_skew_is_not_counted_as_a_rejectio
 // otherwise. (UBSan additionally guards the arithmetic under the sanitizer build.)
 TEST(complete_signal_less_dispatch, uint64_max_adjacent_inputs_never_wrap)
 {
-    constexpr uint64_t MAX      = UINT64_MAX;
-    const uint64_t     pts[]    = {0, 1, 2, 1'000, MAX - 2, MAX - 1, MAX};
-    auto               conv     = converter{true, /*epoch=*/0};  // passthrough
-    auto               check    = [](const observer& o, finalize_outcome oc, uint64_t enqueue,
-                     uint64_t now) {
+    constexpr uint64_t MAX   = UINT64_MAX;
+    const uint64_t     pts[] = {0, 1, 2, 1'000, MAX - 2, MAX - 1, MAX};
+    auto               conv  = converter{true, /*epoch=*/0};  // passthrough
+    auto check = [](const observer& o, finalize_outcome oc, uint64_t enqueue, uint64_t now) {
         EXPECT_EQ(o.retires, 1) << "retire exactly once on every path";
         if(oc == finalize_outcome::result_ready)
         {
@@ -439,16 +453,19 @@ TEST(complete_signal_less_dispatch, uint64_max_adjacent_inputs_never_wrap)
                 for(uint64_t start : pts)
                 {
                     auto obs = observer{};
-                    auto oc  = run_complete_signal_less_dispatch(std::optional<uint64_t>{start}, end,
-                                                                enqueue, now, conv.fn(),
-                                                                obs.emit_fn(), obs.retire_fn());
+                    auto oc  = run_complete_signal_less_dispatch(std::optional<uint64_t>{start},
+                                                                end,
+                                                                enqueue,
+                                                                now,
+                                                                conv.fn(),
+                                                                obs.emit_fn(),
+                                                                obs.retire_fn());
                     check(obs, oc, enqueue, now);
                 }
                 // Start-unknown (shape ii) at the same boundaries.
                 auto obs = observer{};
-                auto oc  = run_complete_signal_less_dispatch(std::nullopt, end, enqueue, now,
-                                                            conv.fn(), obs.emit_fn(),
-                                                            obs.retire_fn());
+                auto oc  = run_complete_signal_less_dispatch(
+                    std::nullopt, end, enqueue, now, conv.fn(), obs.emit_fn(), obs.retire_fn());
                 check(obs, oc, enqueue, now);
             }
 }

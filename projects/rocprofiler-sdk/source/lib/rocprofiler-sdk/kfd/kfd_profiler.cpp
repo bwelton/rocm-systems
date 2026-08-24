@@ -69,9 +69,9 @@ struct profiler_state
     // probe_ok is the platform capability; available additionally means the reader
     // thread and its fork handler exist. They are distinct because the reader is
     // started lazily, only once a consumer asks for a session.
-    std::atomic<bool>            probe_ok    = {false};
-    std::atomic<bool>            available   = {false};
-    uint32_t                     abi_version = 0;
+    std::atomic<bool> probe_ok    = {false};
+    std::atomic<bool> available   = {false};
+    uint32_t          abi_version = 0;
     // Populated ONCE in init_kfd_profiler(), which runs inside interposition_init()
     // before the HSA API table is installed -- so before any queue creation or
     // context start can read it. Immutable and read-only thereafter, which is why

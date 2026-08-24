@@ -201,7 +201,7 @@ wake_is_unproductive(bool stream_pollin, bool stream_pollerr, uint64_t copied)
 // stream and must HOLD the latch; otherwise a sticky POLLERR would reset every
 // timeout and re-burst (~100 Hz) forever.
 inline int
-next_empty_wakes(int empty_wakes,
+next_empty_wakes(int  empty_wakes,
                  bool unproductive,
                  bool copied_any,
                  bool timed_out,

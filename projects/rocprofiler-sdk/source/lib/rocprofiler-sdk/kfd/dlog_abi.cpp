@@ -64,13 +64,15 @@ static_assert(offsetof(kfd_ioctl_dlog_args, stream_fd) == 20, "dlog request stre
 static_assert(sizeof(kfd_dlog_stream_info) == 72, "stream_info ABI size changed");
 static_assert(alignof(kfd_dlog_stream_info) == 8, "stream_info alignment changed");
 static_assert(offsetof(kfd_dlog_stream_info, abi_version) == 0, "stream_info abi_version moved");
-static_assert(offsetof(kfd_dlog_stream_info, fw_record_size) == 4, "stream_info fw_record_size moved");
+static_assert(offsetof(kfd_dlog_stream_info, fw_record_size) == 4,
+              "stream_info fw_record_size moved");
 static_assert(offsetof(kfd_dlog_stream_info, num_regions) == 8, "stream_info num_regions moved");
 static_assert(offsetof(kfd_dlog_stream_info, region_record_count) == 12,
               "stream_info region_record_count moved");
 static_assert(offsetof(kfd_dlog_stream_info, buffer_size) == 16, "stream_info buffer_size moved");
 static_assert(offsetof(kfd_dlog_stream_info, mmap_size) == 24, "stream_info mmap_size moved");
-static_assert(offsetof(kfd_dlog_stream_info, records_offset) == 32, "stream_info records_offset moved");
+static_assert(offsetof(kfd_dlog_stream_info, records_offset) == 32,
+              "stream_info records_offset moved");
 static_assert(offsetof(kfd_dlog_stream_info, wptr_offset) == 40, "stream_info wptr_offset moved");
 static_assert(offsetof(kfd_dlog_stream_info, rptr_offset) == 48, "stream_info rptr_offset moved");
 static_assert(offsetof(kfd_dlog_stream_info, gpu_id) == 56, "stream_info gpu_id moved");

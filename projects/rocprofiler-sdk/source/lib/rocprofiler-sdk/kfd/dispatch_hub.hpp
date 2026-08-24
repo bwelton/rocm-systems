@@ -440,9 +440,9 @@ private:
     // inherited mutex or map.
     std::atomic<bool> m_abandoned = {false};
 
-    session_mode       m_mode            = session_mode::running;
-    pending_entry_map  m_entries         = {};
-    correlation_id_set m_ledger          = {};
+    session_mode       m_mode             = session_mode::running;
+    pending_entry_map  m_entries          = {};
+    correlation_id_set m_ledger           = {};
     bool               m_ledger_saturated = false;
     // A single GPU's queue destroy must not quarantine another GPU's live slot.
     slot_set m_quarantined = {};

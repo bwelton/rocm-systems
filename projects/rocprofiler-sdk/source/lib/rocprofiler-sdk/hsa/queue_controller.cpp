@@ -61,9 +61,9 @@ gpu_tick_now(const CoreApiTable& core, hsa_agent_t agent)
 {
     hsa_amd_clock_counters_t c{};
     if(core.hsa_agent_get_info_fn == nullptr) return 0;
-    if(core.hsa_agent_get_info_fn(
-           agent, static_cast<hsa_agent_info_t>(HSA_AMD_AGENT_INFO_CLOCK_COUNTERS), &c) !=
-       HSA_STATUS_SUCCESS)
+    if(core.hsa_agent_get_info_fn(agent,
+                                  static_cast<hsa_agent_info_t>(HSA_AMD_AGENT_INFO_CLOCK_COUNTERS),
+                                  &c) != HSA_STATUS_SUCCESS)
         return 0;
     // Reject 0 and the kWindowOpen sentinel so no sentinel is ever stored as a
     // real t_open/t_close and boundary reasoning never sees a wrapped tick.
@@ -476,7 +476,8 @@ QueueController::add_queue(hsa_queue_t*           id,
                 auto        _lk          = std::lock_guard<std::mutex>{_warned_mu};
                 if(_warned_arch.insert(_rocp->gfx_target_version).second)
                     ROCP_WARNING << fmt::format(
-                        "KFD dispatch-log: signal-less gated off on {} (gfx_target_version {}): not "
+                        "KFD dispatch-log: signal-less gated off on {} (gfx_target_version {}): "
+                        "not "
                         "a T-CLK-validated SKU; its dispatches use the signal path (design 5.9).",
                         _rocp->name != nullptr ? _rocp->name : "?",
                         _rocp->gfx_target_version);
@@ -526,7 +527,7 @@ QueueController::destroy_queue(hsa_queue_t* id)
             // unanchored t_close could misattribute. Bounded by the
             // per-close budget; the aggregate pool is deleted.
             const uint64_t _deadline = kfd::steady_now_ns() + kfd::close_drain_budget_ns();
-            const bool     _drained  = queue_interposition::wait_queue_hw_drained(id, _P, _deadline);
+            const bool     _drained = queue_interposition::wait_queue_hw_drained(id, _P, _deadline);
             // Step 3: read t_close AFTER the drain, before any lock, from this
             // queue's agent.
             const uint64_t _tick =

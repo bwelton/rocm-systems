@@ -55,6 +55,11 @@ start_kfd_reader();
 void
 stop_kfd_reader();
 
+// Non-constructing: true iff the reader_state singleton has been constructed in
+// this process. Used to verify flag-off inertness. Never constructs it.
+bool
+kfd_reader_state_constructed();
+
 // Ensure a dispatch-log session exists for the given gpu_id. Returns true only
 // when a live session belongs to THIS gpu_id; callers must otherwise leave the
 // correlation key invalid and fall back to HSA.

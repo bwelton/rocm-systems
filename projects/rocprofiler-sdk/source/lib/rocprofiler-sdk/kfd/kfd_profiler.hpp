@@ -83,5 +83,11 @@ gpu_supports_dispatch_log(uint32_t gpu_id);
 // nothing about whether anyone wants kernel traces. Idempotent.
 void
 arm_dispatch_log_sessions();
+
+// Non-constructing: true iff the profiler_state singleton has been constructed in
+// this process. Used to verify flag-off inertness (the feature must construct no
+// state). Never constructs it.
+bool
+kfd_profiler_state_constructed();
 }  // namespace kfd
 }  // namespace rocprofiler

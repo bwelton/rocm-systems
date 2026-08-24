@@ -317,6 +317,45 @@ TEST(DispatchHub, gc_closed_windows)
     EXPECT_FALSE(end_start(hub, key_of(5, 1), 150, 200).has_value());
 }
 
+// Abandon-on-timeout has two race windows the fence must close (item 2 / §2.2),
+// exercised here against the REAL register_batch / record_kernel_end /
+// ledger_abandoned / is_ledgered and the REAL process-wide disable latch (removing
+// either the latch check in register_batch or the insert in ledger_abandoned fails
+// this).
+TEST(DispatchHub, abandon_ledgers_proven_and_refuses_late_registration)
+{
+    reset_disable();
+    auto hub = hub_t{};
+
+    // (a) Pause AFTER record_kernel_end, BEFORE hand_off: the entry is out of the
+    // map, so drain_for_teardown can no longer reach it. The abandon path must
+    // ledger it explicitly (what hand_off_proven does on g_abandoned), or
+    // correlation_id_finalize would force-retire it as a dangling id.
+    const auto K = key_of(5, 7);
+    ASSERT_TRUE(register_win(hub, K, mk_window(5, 100, 200), /*corr_id=*/77));
+    auto _proven = end_start(hub, K, 150, 190);
+    ASSERT_TRUE(_proven.has_value());
+    EXPECT_EQ(_proven->correlation_id, 77u) << "record_kernel_end carries the correlation id";
+    EXPECT_EQ(hub.pending_count(), 0u) << "the proven entry left the map";
+    EXPECT_FALSE(hub.is_ledgered(77)) << "not ledgered until the abandon path acts";
+
+    hub.ledger_abandoned(_proven->correlation_id);  // what hand_off_proven does on g_abandoned
+    EXPECT_TRUE(hub.is_ledgered(77))
+        << "a dropped proven is ledgered so finalize skips it instead of force-retiring";
+
+    // (b) Pause AFTER eligibility, BEFORE register_batch: eligibility passed while
+    // running; the fence abandon then sets the disable latch; the late register_batch
+    // must be refused rather than land in the emptied hub.
+    const auto K2 = key_of(6, 3);
+    EXPECT_TRUE(hub.can_register_batch({K2})) << "eligible before the abandon";
+    signal_less_disable_latch().store(true, std::memory_order_release);  // what the fence sets
+    EXPECT_FALSE(register_win(hub, K2, mk_window(6, 100, 200)))
+        << "register_batch rejects on the disable latch after abandon";
+    EXPECT_EQ(hub.pending_count(), 0u) << "nothing landed in the emptied hub";
+
+    reset_disable();
+}
+
 // state bounds -- register/complete cycles return to zero; the ledger caps.
 TEST(DispatchHub, state_bounds_and_ledger)
 {

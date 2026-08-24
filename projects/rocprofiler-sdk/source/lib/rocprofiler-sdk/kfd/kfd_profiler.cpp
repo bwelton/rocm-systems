@@ -219,10 +219,15 @@ init_kfd_profiler()
 void
 shutdown_kfd_profiler()
 {
-    // Stop the reader thread before tearing down the KFD session/state.
+    // Feature never active in this process -> nothing was constructed. The reader is
+    // only ever started after init_kfd_profiler() constructs this state (arming and
+    // the dispatch path both run after HSA install), so a null state means a null
+    // reader too. Return before stop_kfd_reader(), whose stop_reader() would
+    // otherwise construct the reader_state singleton just to tear it down.
+    if(state_or_null() == nullptr) return;
+
     stop_kfd_reader();
 
-    // no-op on a state this process never constructed.
     if(auto* st = state_or_null())
     {
         st->available   = false;
@@ -257,6 +262,12 @@ kfd_dispatch_log_supported()
     return st != nullptr && st->probe_ok.load();
 }
 
+bool
+kfd_profiler_state_constructed()
+{
+    return state_or_null() != nullptr;
+}
+
 void
 note_kfd_reader_started()
 {
@@ -271,8 +282,12 @@ arm_dispatch_log_sessions()
     // forked child never arms an inherited reader.
     if(signal_less_child_stale()) return;
 
-    auto& st = state();
-    if(!st.probe_ok) return;
+    // Non-constructing peek: a kernel-dispatch context can call this with the
+    // feature off (context.cpp), and flag-off must construct no state. When the
+    // feature is on, init_kfd_profiler() has already constructed this and set
+    // probe_ok, so a null state here means the feature was never initialized.
+    auto* st = state_or_null();
+    if(!st || !st->probe_ok) return;
 
     // Arming a GPU the application never dispatches on is harmless -- its ring
     // stays empty -- and is the only way to be ready for whichever it does use.
@@ -281,7 +296,8 @@ arm_dispatch_log_sessions()
     // Arm in ascending gpu_id order, not the unordered_set's hash order: if the
     // session cap is ever reached (many partitioned GPUs), the survivors are then a
     // deterministic set (the lowest gpu_ids) instead of implementation-defined.
-    auto _ordered = std::vector<uint32_t>(st.supported_gpu_ids.begin(), st.supported_gpu_ids.end());
+    auto _ordered =
+        std::vector<uint32_t>(st->supported_gpu_ids.begin(), st->supported_gpu_ids.end());
     std::sort(_ordered.begin(), _ordered.end());
 
     size_t _armed = 0;
@@ -294,7 +310,7 @@ arm_dispatch_log_sessions()
         "KFD dispatch-log: armed {} of {} supported GPU(s) at kernel-trace configuration, before "
         "any dispatch",
         _armed,
-        st.supported_gpu_ids.size());
+        st->supported_gpu_ids.size());
 }
 
 bool

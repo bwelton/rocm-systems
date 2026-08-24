@@ -697,10 +697,10 @@ stop_reader()
         ::close(st.kfd_fd);
         st.kfd_fd = -1;
     }
-    // Store -1 before closing so a concurrent nudge_reader() cannot pick up the fd
-    // number after it is recycled; a nudge racing the store is best-effort anyway.
-    const int _wake_close = st.wake_fd.exchange(-1, std::memory_order_acq_rel);
-    if(_wake_close >= 0) ::close(_wake_close);
+    // The wake eventfd is intentionally left open (§3.8): it is created once per
+    // process and never closed, so nudge_reader()'s load/write is always safe and a
+    // later start reuses it. Any residual count is harmlessly drained by the next
+    // reader's first control-fd read.
     st.running.store(false, std::memory_order_release);
     ROCP_INFO << "KFD dispatch-log reader: stopped";
 }
@@ -727,6 +727,9 @@ disable_reader_in_child()
     // Not detach(): that would leave the handle believing a thread exists.
     new(&st.thread) std::thread{};
     new(&st.processor_thread) std::thread{};
+    // Drop the reference WITHOUT closing (§3.8): the persistent wake eventfd is
+    // owned by the parent; closing it here would corrupt the parent's descriptor. A
+    // child that later starts a reader creates its own (wake_fd < 0).
     st.wake_fd.store(-1, std::memory_order_relaxed);
     st.kfd_fd = -1;
     // Dropping ownership without freeing: the parent still owns them, and a free
@@ -1151,17 +1154,25 @@ start_kfd_reader()
         if(st.running.load(std::memory_order_acquire)) return;
         st.reader_unavailable.store(true, std::memory_order_release);
         if(st.kfd_fd >= 0) ::close(st.kfd_fd);
-        const int _wake = st.wake_fd.exchange(-1, std::memory_order_acq_rel);
-        if(_wake >= 0) ::close(_wake);
         st.kfd_fd = -1;
+        // The wake eventfd is deliberately NOT closed here (§3.8): it lives for the
+        // process lifetime so its number can never be recycled under nudge_reader().
     }};
 
-    const int _wake_fd = eventfd(0, kEventfdFlags);
-    st.wake_fd.store(_wake_fd, std::memory_order_release);
-    if(_wake_fd < 0)
+    // Create the wake eventfd once per process and never close it (§3.8). A closed
+    // fd number can be recycled by any open/socket/accept between nudge_reader()'s
+    // load and its write, sending the wake into an unrelated descriptor exactly when
+    // fds churn at teardown. A single process-lifetime EFD_CLOEXEC descriptor makes
+    // the load/write unconditionally safe with no synchronization.
+    if(st.wake_fd.load(std::memory_order_acquire) < 0)
     {
-        ROCP_WARNING << "KFD dispatch-log reader: eventfd creation failed, reader not started";
-        return false;
+        const int _wake_fd = eventfd(0, kEventfdFlags);
+        if(_wake_fd < 0)
+        {
+            ROCP_WARNING << "KFD dispatch-log reader: eventfd creation failed, reader not started";
+            return false;
+        }
+        st.wake_fd.store(_wake_fd, std::memory_order_release);
     }
 
     st.kfd_fd = ::open("/dev/kfd", O_RDWR | O_CLOEXEC);
@@ -1253,6 +1264,13 @@ stop_kfd_reader()
 }
 
 bool
+kfd_reader_state_constructed()
+{
+    // Non-constructing peek (::get(), not state()'s ::construct()).
+    return common::static_object<reader_state>::get() != nullptr;
+}
+
+bool
 wait_for_reader_quiesce(uint64_t timeout_ns)
 {
     auto& st = state();
@@ -1320,9 +1338,9 @@ nudge_reader()
     const int _wake = st.wake_fd.load(std::memory_order_acquire);
     if(_wake < 0) return;
     uint64_t one = 1;
-    // Best-effort wake; a failed write only costs one poll interval. A concurrent
-    // stop_reader() may close the fd between the load and the write; the worst case
-    // is a harmless write to a stale/recycled fd, and the reader is exiting anyway.
+    // The eventfd is process-lifetime and never closed (§3.8), so the number cannot
+    // be recycled between this load and write. Best-effort: a full counter (EAGAIN)
+    // just means a wake is already pending, which is all we want.
     [[maybe_unused]] auto _rc = ::write(_wake, &one, sizeof(one));
 }
 

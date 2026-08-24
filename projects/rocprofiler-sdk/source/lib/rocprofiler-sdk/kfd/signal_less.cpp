@@ -209,10 +209,19 @@ hand_off_proven(signal_less_hub_t::proven&& p)
     // append are all inside ONE shared acquisition, so the abandoner's exclusive
     // acquire cannot interleave. One read of g_abandoned: the latch is written only
     // under the exclusive gate, so it cannot transition while this shared region is
-    // held. Once abandoned, drop -- the kernel completed (the EOP proved it), so
-    // correlation_id_finalize retires the id normally; only the record is lost.
+    // held.
     auto _gate = std::shared_lock<std::shared_mutex>{g_submit_gate};
-    if(g_abandoned.load(std::memory_order_acquire)) return;
+    if(g_abandoned.load(std::memory_order_acquire))
+    {
+        // Abandoned mid-handoff: this record is dropped (no emit). record_kernel_end
+        // already erased the entry, so drain_for_teardown cannot ledger it -- do it
+        // here, and mark losses so correlation_id_finalize skips it instead of
+        // force-retiring it as a dangling id. Lock order: g_submit_gate (shared) then
+        // the hub's m_mu, the only place they nest and never the reverse.
+        signal_less_hub().ledger_abandoned(p.correlation_id);
+        note_signal_less_losses();
+        return;
+    }
 
     if(submit_complete_signal_less_dispatch(p)) return;
 
@@ -419,14 +428,18 @@ signal_less_fence_completions()
     {
         // abandon-on-timeout: latch g_abandoned under the EXCLUSIVE gate, which
         // waits out every in-flight submitter, so none can submit or defer after
-        // this. Then leak+ledger the still-PENDING hub entries (a proven already in
-        // flight is dropped by hand_off_proven; its id retires normally since the
-        // kernel completed). A dead/backlogged reader means those records will never
-        // pair, and lifetime safety outranks their coverage.
+        // this. A proven already in flight is dropped AND ledgered by hand_off_proven.
         {
             auto _g = std::unique_lock<std::shared_mutex>{g_submit_gate};
             g_abandoned.store(true, std::memory_order_release);
         }
+        // Set the process-wide disable latch BEFORE draining, so a batch that passed
+        // eligibility cannot register into the emptied hub afterward: register_batch
+        // checks this latch under m_mu, so a registration completed before the latch
+        // is swept by the drain and one that acquires m_mu after it is refused. This
+        // also stops resolve()/open_window(), matching "abandoned process-wide". Not
+        // m_mode and not m_abandoned -- see signal_less_disable_permanently().
+        signal_less_disable_latch().store(true, std::memory_order_release);
         auto _loss = signal_less_hub().drain_for_teardown();
         if(_loss.second.dispatches > 0) note_signal_less_losses();
         ROCP_WARNING << fmt::format(

@@ -98,13 +98,16 @@ public:
         PayloadT        payload        = {};
     };
 
-    // Ownership handed to the reader on a proven completion.
+    // Ownership handed to the reader on a proven completion. correlation_id is
+    // carried so the abandon path can ledger a proven that was already erased from
+    // the map but dropped instead of emitted (see ledger_abandoned).
     struct proven
     {
-        correlation_key         key         = {};
-        std::optional<uint64_t> start_ticks = {};  // absent -> COMPLETED_NO_TIMING
-        uint64_t                end_ticks   = 0;
-        PayloadT                payload     = {};
+        correlation_key         key            = {};
+        uint64_t                correlation_id = 0;
+        std::optional<uint64_t> start_ticks    = {};  // absent -> COMPLETED_NO_TIMING
+        uint64_t                end_ticks      = 0;
+        PayloadT                payload        = {};
     };
 
     // Ownership handed back on a loss. The payload is released; the correlation id
@@ -200,11 +203,12 @@ public:
         if(first == last) return std::nullopt;
 
         auto take = [&](typename pending_entry_map::iterator it) {
-            auto out        = proven{};
-            out.key         = it->first;
-            out.start_ticks = start_ticks_opt;
-            out.end_ticks   = end_ticks;
-            out.payload     = std::move(it->second.payload);
+            auto out           = proven{};
+            out.key            = it->first;
+            out.correlation_id = it->second.correlation_id;
+            out.start_ticks    = start_ticks_opt;
+            out.end_ticks      = end_ticks;
+            out.payload        = std::move(it->second.payload);
             m_entries.erase(it);
             return out;
         };
@@ -315,6 +319,18 @@ public:
         return m_ledger.count(correlation_id) != 0;
     }
 
+    // Ledger a correlation id whose PROVEN entry was already erased from the map by
+    // record_kernel_end() but then dropped instead of emitted (abandon-on-timeout).
+    // drain_for_teardown() cannot reach it -- it is no longer in m_entries -- so the
+    // abandon path ledgers it here, keeping correlation_id_finalize() from treating
+    // it as a dangling id. NOT gated on m_mode: an abandon can happen while running.
+    void ledger_abandoned(uint64_t correlation_id)
+    {
+        if(m_abandoned.load(std::memory_order_acquire)) return;
+        auto lk = std::lock_guard<std::mutex>{m_mu};
+        ledger_locked(correlation_id);
+    }
+
     // Total live PENDING entries. Introspection for the state-bound tests;
     // production reasons per-window, never per-slot, so no slot-scoped count exists.
     size_t pending_count() const
@@ -383,6 +399,15 @@ private:
         return true;
     }
 
+    // Caller holds m_mu. Insert into the bounded ledger; once it saturates,
+    // is_ledgered() answers true unconditionally at O(1) memory.
+    void ledger_locked(uint64_t correlation_id)
+    {
+        if(m_ledger_saturated) return;
+        m_ledger.insert(correlation_id);
+        if(m_ledger.size() >= kLedgerCap) m_ledger_saturated = true;
+    }
+
     // Caller holds m_mu. Does NOT erase; callers that iterate erase themselves.
     leaked leak_locked(typename pending_entry_map::iterator it)
     {
@@ -390,11 +415,7 @@ private:
         out.key            = it->first;
         out.correlation_id = it->second.correlation_id;
         out.payload        = std::move(it->second.payload);
-        if(!m_ledger_saturated)
-        {
-            m_ledger.insert(out.correlation_id);
-            if(m_ledger.size() >= kLedgerCap) m_ledger_saturated = true;
-        }
+        ledger_locked(out.correlation_id);
         return out;
     }
 

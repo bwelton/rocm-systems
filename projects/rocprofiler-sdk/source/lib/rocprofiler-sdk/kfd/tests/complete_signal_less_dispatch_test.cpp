@@ -404,3 +404,51 @@ TEST(complete_signal_less_dispatch, conversion_skew_is_not_counted_as_a_rejectio
     EXPECT_EQ(det.reason, finalize_reason::ready);
     EXPECT_EQ(obs.emits, 1);
 }
+
+// UINT64_MAX-adjacent grid: the finalizer's bounds and shifts are subtraction- and
+// checked-add-based, so extreme tick/enqueue/now values must never wrap into a
+// bogus emitted interval. Invariants for EVERY combination: retire exactly once; a
+// result_ready always satisfies enqueue <= start < end <= now; nothing is emitted
+// otherwise. (UBSan additionally guards the arithmetic under the sanitizer build.)
+TEST(complete_signal_less_dispatch, uint64_max_adjacent_inputs_never_wrap)
+{
+    constexpr uint64_t MAX      = UINT64_MAX;
+    const uint64_t     pts[]    = {0, 1, 2, 1'000, MAX - 2, MAX - 1, MAX};
+    auto               conv     = converter{true, /*epoch=*/0};  // passthrough
+    auto               check    = [](const observer& o, finalize_outcome oc, uint64_t enqueue,
+                     uint64_t now) {
+        EXPECT_EQ(o.retires, 1) << "retire exactly once on every path";
+        if(oc == finalize_outcome::result_ready)
+        {
+            EXPECT_EQ(o.emits, 1);
+            EXPECT_LE(enqueue, o.start);
+            EXPECT_LT(o.start, o.end);
+            EXPECT_LE(o.end, now);
+        }
+        else
+        {
+            EXPECT_EQ(o.emits, 0);
+        }
+    };
+
+    for(uint64_t end : pts)
+        for(uint64_t enqueue : pts)
+            for(uint64_t now : pts)
+            {
+                // Known-START (both edges present).
+                for(uint64_t start : pts)
+                {
+                    auto obs = observer{};
+                    auto oc  = run_complete_signal_less_dispatch(std::optional<uint64_t>{start}, end,
+                                                                enqueue, now, conv.fn(),
+                                                                obs.emit_fn(), obs.retire_fn());
+                    check(obs, oc, enqueue, now);
+                }
+                // Start-unknown (shape ii) at the same boundaries.
+                auto obs = observer{};
+                auto oc  = run_complete_signal_less_dispatch(std::nullopt, end, enqueue, now,
+                                                            conv.fn(), obs.emit_fn(),
+                                                            obs.retire_fn());
+                check(obs, oc, enqueue, now);
+            }
+}

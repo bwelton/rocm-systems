@@ -356,6 +356,48 @@ TEST(DispatchHub, abandon_ledgers_proven_and_refuses_late_registration)
     reset_disable();
 }
 
+// Recycle identity: two live entries on ONE key (a recycled doorbell), each with
+// its own window. record_kernel_end must return the payload AND correlation id
+// whose window contains the START tick -- swapping old<->new must fail, not merely
+// "some pair is returned".
+TEST(DispatchHub, recycle_maps_each_start_to_its_own_window)
+{
+    reset_disable();
+    auto       hub = hub_t{};
+    const auto K   = key_of(5, 7);
+
+    // Old owner: window [100,200), corr 10, payload 1. New owner reusing the same
+    // doorbell: window [200,300), first_owner=false, corr 20, payload 2. The old
+    // window is closed (t_close=200), so the recycled registration is admissible and
+    // both entries are live at once in the multimap.
+    {
+        auto batch = std::vector<hub_t::registration>{};
+        batch.emplace_back(reg_of(K, mk_window(5, 100, 200), /*corr_id=*/10, /*payload_id=*/1));
+        ASSERT_TRUE(hub.register_batch(std::move(batch)));
+    }
+    {
+        auto batch = std::vector<hub_t::registration>{};
+        batch.emplace_back(
+            reg_of(K, mk_window(5, 200, kWindowOpen, /*first=*/false), /*corr_id=*/20,
+                   /*payload_id=*/2));
+        ASSERT_TRUE(hub.register_batch(std::move(batch)));
+    }
+    EXPECT_EQ(hub.pending_count(), 2u) << "both recycled owners live at once";
+
+    // START 150 lies in the OLD window only -> old payload/correlation.
+    auto _old = hub.record_kernel_end(K, std::optional<uint64_t>{150}, 180);
+    ASSERT_TRUE(_old.has_value());
+    EXPECT_EQ(_old->correlation_id, 10u) << "150 in [100,200) selects the old owner";
+    EXPECT_EQ(_old->payload.id, 1u) << "must be the OLD payload, not the new one";
+
+    // START 250 lies in the NEW window only -> new payload/correlation.
+    auto _new = hub.record_kernel_end(K, std::optional<uint64_t>{250}, 280);
+    ASSERT_TRUE(_new.has_value());
+    EXPECT_EQ(_new->correlation_id, 20u) << "250 in [200,300) selects the new owner";
+    EXPECT_EQ(_new->payload.id, 2u) << "must be the NEW payload, not the old one";
+    EXPECT_EQ(hub.pending_count(), 0u);
+}
+
 // state bounds -- register/complete cycles return to zero; the ledger caps.
 TEST(DispatchHub, state_bounds_and_ledger)
 {

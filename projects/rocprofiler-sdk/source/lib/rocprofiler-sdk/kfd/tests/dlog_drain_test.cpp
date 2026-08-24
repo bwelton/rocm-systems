@@ -598,6 +598,25 @@ TEST(dlog_drain, loss_free_verdict)
     }
 }
 
+// Reverse-region: an EOP is copied BEFORE its own START when the START lands in a
+// LATER region of the same batch (copy_pipes sweeps region 0 then region 1).
+// pair_records binds every START in the batch before matching any EOP, so the pair
+// still forms rather than the EOP arriving start-unknown.
+TEST(dlog_drain, reverse_region_eop_before_start_in_one_batch)
+{
+    env            e(2, 8);
+    const uint32_t db = 4100;
+    e.ring.put(0, 0, kRecEop, 1, db, 200);    // region 0: copied first
+    e.ring.put(1, 0, kRecStart, 1, db, 100);  // region 1: its START, copied second
+    e.ring.wptr[0] = 1;
+    e.ring.wptr[1] = 1;
+    EXPECT_EQ(e.drain(), 1u) << "the EOP pairs with a START copied after it";
+    ASSERT_EQ(e.rec.pairs.count(std::make_pair(db, 1u)), 1u);
+    EXPECT_EQ(e.rec.pairs[std::make_pair(db, 1u)].first, 100u) << "start from region 1";
+    EXPECT_EQ(e.rec.pairs[std::make_pair(db, 1u)].second, 200u) << "end from region 0";
+    EXPECT_TRUE(e.rec.eops_without_start.empty()) << "not forwarded start-unknown";
+}
+
 // the loss verdict is PER RECORD (the w2 back-patch), not region-wide --
 // only the indices the producer's next write target aliases are untrusted.
 TEST(dlog_drain, untrusted_verdict_is_per_record_not_region_wide)

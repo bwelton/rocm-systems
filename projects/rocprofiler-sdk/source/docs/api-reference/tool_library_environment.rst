@@ -165,9 +165,8 @@ Kernel dispatch timestamp source
       - Internal/advanced. Per-queue close-drain budget in milliseconds: how long
         ``destroy_queue`` waits for the hardware to finish a signal-less queue's
         in-flight dispatches before it stops draining and closes the queue. A
-        negative value is clamped to ``0``. A process-wide ceiling also bounds the
-        total time spent draining across all queues at teardown, so this per-queue
-        budget cannot multiply into minutes. Most tools should leave this at the
+        negative value is clamped to ``0``. This is a per-queue budget only; there
+        is no aggregate teardown ceiling. Most tools should leave this at the
         default.
 
     * - ``ROCPROFILER_KFD_DISPATCH_LOG_SIGNAL_LESS``
@@ -182,35 +181,41 @@ Kernel dispatch timestamp source
         completion.
 
         Under signal-less completion, a dispatch batch that qualifies is published
-        with its AQL packet **untouched** -- the SDK allocates no completion
-        signal, does not modify the application's, and does not enable HW
-        profiling for that queue -- and the dispatch completes from the firmware
-        dispatch-log record instead of a signal. A batch that does not qualify
-        keeps the signal path, so the two coexist. Firmware timestamps also
+        with its AQL packet **untouched** -- the SDK allocates no completion signal
+        and does not modify the application's -- and the dispatch completes from the
+        firmware dispatch-log record instead of a signal. A batch that does not
+        qualify keeps the signal path, so the two coexist. Firmware timestamps
         require inline queue interposition, so enabling a service that only the
         legacy interception path supports (counter collection, advanced thread
         trace, or PC sampling) puts every dispatch on the HSA timestamps.
 
         A batch qualifies only when the dispatch log is live for that GPU, the
         reader is healthy, and every packet's doorbell slot has exactly one live
-        owning queue; a doorbell collision or a queue destroy permanently retires
-        that slot to the signal path. If the firmware ring overruns, an end-of-pipe
-        record observed under the overrun cannot be trusted to belong to any
-        specific dispatch, so it is not attributed: those dispatches emit no
-        firmware record, and a warning names the counts. Signal-less is **not**
-        disabled -- later, loss-free dispatches keep using it. As a current
-        limitation, such un-attributed dispatches keep their correlation-id
-        references until process teardown rather than being retired eagerly.
+        owning queue; a doorbell collision (two live queues sharing a slot) retires
+        that slot to the signal path. A queue destroy does **not** retire the slot:
+        a later queue that reuses the doorbell opens a fresh owner window and its
+        records are attributed by dispatch time, so a queue-churning workload (for
+        example a HIP stream pool) keeps using signal-less. If the firmware ring
+        overruns, an end-of-pipe record observed under the overrun cannot be trusted
+        to belong to any specific dispatch, so it is not attributed: those
+        dispatches emit no firmware record, and a warning names the counts.
+        Signal-less is **not** disabled -- later, loss-free dispatches keep using
+        it. As a current limitation, such un-attributed dispatches keep their
+        correlation-id references until process teardown rather than being retired
+        eagerly.
 
-        Two further limitations are inherent to the doorbell-slot design. First,
-        once a signal-less queue is destroyed its doorbell slot becomes
-        signal-path-only for the remainder of the process, so a queue-churning
-        workload (for example a HIP stream pool that repeatedly creates and
-        destroys queues) gradually shifts to the signal path. Second, attribution
+        One limitation is inherent to the doorbell-slot design: attribution
         requires that no two live queues on the same GPU share a page-relative
         doorbell slot at the same time. The doorbell allocator makes this rare, but
         if it does occur the slot is treated as ambiguous and its dispatches fall
         back to the signal path rather than risk a misattribution.
+
+        **Experimental, and gfx950-only today.** This feature and its
+        ``ROCPROFILER_KFD_DISPATCH_LOG_*`` variables are experimental and may change
+        or be replaced by context/service API options. Signal-less completion is
+        validated and enabled only on gfx950 (MI350), the one SKU whose GPU clock
+        domain has passed the per-SKU T-CLK screen; on every other GPU those
+        dispatches use the HSA signal path regardless of this setting.
 
         Disabled by default. Enabling it changes when dispatch records are
         delivered relative to the application observing its own completion

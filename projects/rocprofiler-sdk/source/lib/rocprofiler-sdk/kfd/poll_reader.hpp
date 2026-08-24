@@ -182,5 +182,35 @@ empty_wake_backstop_tripped(int empty_wakes)
 {
     return empty_wakes > kMaxConsecutiveEmptyWakes;
 }
+
+// A wake is unproductive when a stream reported readiness (POLLIN) or an error
+// (POLLERR, which poll() re-reports every pass until the reset clears) yet the
+// drain copied nothing -- the spin symptom the backstop bounds. A bare control
+// nudge (neither bit) is never unproductive.
+inline bool
+wake_is_unproductive(bool stream_pollin, bool stream_pollerr, uint64_t copied)
+{
+    return (stream_pollin || stream_pollerr) && copied == 0;
+}
+
+// The empty-wake backstop as a pure transition, so the sticky-POLLERR state
+// machine is testable without a reader thread. The latch (empty_wakes) only clears
+// on real copy progress or a GENUINE idle timeout -- one where the stream was
+// actually polled (`!backstop_tripped`) and did not fire. A timeout taken while the
+// backstop is tripped polls only the control fd, so it proves nothing about the
+// stream and must HOLD the latch; otherwise a sticky POLLERR would reset every
+// timeout and re-burst (~100 Hz) forever.
+inline int
+next_empty_wakes(int empty_wakes,
+                 bool unproductive,
+                 bool copied_any,
+                 bool timed_out,
+                 bool backstop_tripped)
+{
+    if(unproductive) return empty_wakes + 1;
+    if(copied_any) return 0;
+    if(timed_out && !backstop_tripped) return 0;
+    return empty_wakes;
+}
 }  // namespace kfd
 }  // namespace rocprofiler

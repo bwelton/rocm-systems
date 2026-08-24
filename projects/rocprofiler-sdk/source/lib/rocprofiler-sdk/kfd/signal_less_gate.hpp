@@ -103,5 +103,27 @@ signal_less_abandon_in_child();
 bool
 signal_less_child_stale();
 
+// T-CLK per-SKU do-not-ship gate (design section 5.9). Signal-less window creation
+// is allowed ONLY on a SKU whose GPU clock domain has passed the T-CLK Tier-1 raw
+// both-edge screen. On every other SKU the firmware<->KFD clock offset is bounded
+// but UNSCREENED, so a record could be silently mis-windowed (a wrong-dispatch
+// outcome, not just coverage loss); such an agent takes the signal path instead.
+//
+// gfx950 (MI350) is the ONLY SKU discharged: T-CLK Tier-1 cleared 0/8000 both-edge
+// windows across all 8 agents (section 5.9(e)). Adding a SKU here requires its OWN
+// T-CLK Tier-1 run first -- no measurement transfers between SKUs (section 5.9(g)),
+// and a matching gfx_target_version is NOT sufficient evidence on its own. gfx12.0.0
+// / gfx12.0.1, although listed as "supported" by the stream-ABI probe, are
+// deliberately NOT enabled here: that is a product decision pending their own screen.
+inline bool
+tclk_validated_sku(uint32_t gfx_target_version)
+{
+    switch(gfx_target_version)
+    {
+        case 90500: return true;  // gfx950 (MI350) -- discharged, section 5.9(e)
+        default: return false;    // every other SKU: run T-CLK Tier-1, then add it here
+    }
+}
+
 }  // namespace kfd
 }  // namespace rocprofiler

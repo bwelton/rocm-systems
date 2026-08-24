@@ -41,7 +41,9 @@
 #include <algorithm>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <set>
 
 namespace rocprofiler
 {
@@ -428,32 +430,57 @@ QueueController::add_queue(hsa_queue_t*           id,
     {
         if(const auto* _q = get_queue(*id))
         {
-            const auto _gpu     = static_cast<uint32_t>(_q->get_agent().get_rocp_agent()->gpu_id);
-            auto       _slot    = std::optional<uint32_t>{};
-            bool       _poison  = false;
-            bool       _disable = is_attach;  // an adopted queue's history is unseen
-            if(auto _db = capture_doorbell_key(_q->intercept_queue()))
+            // T-CLK per-SKU gate (section 5.9): open owner windows only on a SKU whose
+            // clock domain passed the T-CLK Tier-1 screen. On any other SKU the
+            // firmware<->KFD clock offset is unscreened, so a record could be
+            // mis-windowed -- open no window (and do not register), so every dispatch
+            // there takes the signal path. Do NOT disable process-wide: another agent
+            // may be a validated SKU.
+            const auto* _rocp = _q->get_agent().get_rocp_agent();
+            if(kfd::tclk_validated_sku(_rocp->gfx_target_version))
             {
-                _slot = *_db;  // a live owner, always registered with its real slot
-                if(!is_attach)
+                const auto _gpu     = static_cast<uint32_t>(_rocp->gpu_id);
+                auto       _slot    = std::optional<uint32_t>{};
+                bool       _poison  = false;
+                bool       _disable = is_attach;  // an adopted queue's history is unseen
+                if(auto _db = capture_doorbell_key(_q->intercept_queue()))
                 {
-                    const uint64_t _tick =
-                        gpu_tick_now(get_core_table(), _q->get_agent().get_hsa_agent());
-                    if(_tick == 0)
-                        _poison = true;  // clock failure: slot-scoped poison
-                    else
-                        _poison = kfd::doorbell_map()
-                                      .open_window(_gpu, _q->get_id(), *_slot, _tick)
-                                      .overlapped;  // two live owners
+                    _slot = *_db;  // a live owner, always registered with its real slot
+                    if(!is_attach)
+                    {
+                        const uint64_t _tick =
+                            gpu_tick_now(get_core_table(), _q->get_agent().get_hsa_agent());
+                        if(_tick == 0)
+                            _poison = true;  // clock failure: slot-scoped poison
+                        else
+                            _poison = kfd::doorbell_map()
+                                          .open_window(_gpu, _q->get_id(), *_slot, _tick)
+                                          .overlapped;  // two live owners
+                    }
                 }
+                else
+                {
+                    _disable = true;  // capture failed: an unwindowed owner exists
+                }
+                kfd::add_live_queue(_q->get_id().handle, _gpu, _slot);
+                if(_poison && _slot) kfd::poison_slot(_gpu, *_slot);
+                if(_disable) kfd::signal_less_disable_permanently();
             }
             else
             {
-                _disable = true;  // capture failed: an unwindowed owner exists
+                // Record the arch once per distinct SKU so an operator sees why
+                // signal-less is inactive on this GPU. Interposition still proceeds
+                // below, so signal-based tracing is unaffected.
+                static auto _warned_mu   = std::mutex{};
+                static auto _warned_arch = std::set<uint32_t>{};
+                auto        _lk          = std::lock_guard<std::mutex>{_warned_mu};
+                if(_warned_arch.insert(_rocp->gfx_target_version).second)
+                    ROCP_WARNING << fmt::format(
+                        "KFD dispatch-log: signal-less gated off on {} (gfx_target_version {}): not "
+                        "a T-CLK-validated SKU; its dispatches use the signal path (design 5.9).",
+                        _rocp->name != nullptr ? _rocp->name : "?",
+                        _rocp->gfx_target_version);
             }
-            kfd::add_live_queue(_q->get_id().handle, _gpu, _slot);
-            if(_poison && _slot) kfd::poison_slot(_gpu, *_slot);
-            if(_disable) kfd::signal_less_disable_permanently();
         }
     }
 

@@ -1065,16 +1065,6 @@ write_interceptor(Queue*                                queue,
 }
 }  // namespace
 
-void
-fence_queue_gate(const hsa_queue_t* queue)
-{
-    auto state = lookup_queue_state(queue, /*create_if_missing=*/false);
-    if(!state) return;
-    // Acquire + release only. Nothing is called while it is held, so this cannot
-    // participate in a lock cycle.
-    auto lk = std::lock_guard<std::mutex>{state->gate_lock};
-}
-
 uint64_t
 close_admission_and_snapshot(const hsa_queue_t* queue)
 {

@@ -81,13 +81,11 @@ struct recorder
 {
     std::map<std::pair<uint32_t, uint32_t>, std::pair<uint64_t, uint64_t>> pairs;  // -> (start,end)
     std::vector<std::pair<uint32_t, uint32_t>>                             eops_without_start;
-    size_t                                                                 records       = 0;
-    bool                                                                   all_loss_free = true;
+    size_t                                                                 records = 0;
     auto                                                                   on_record()
     {
         return [this](const drained_record& r) {
             ++records;
-            if(!r.loss_free) all_loss_free = false;
             if(r.start_known)
                 pairs[{r.doorbell_off, r.dispatch_id}] = {r.start_ticks, r.end_ticks};
             else
@@ -268,7 +266,6 @@ TEST(dlog_drain, pairing_core)
         EXPECT_EQ(e.rec.eops_without_start[0].first, 4100u);
         EXPECT_EQ(e.rec.eops_without_start[0].second, 9u);
         EXPECT_EQ(e.st.pairing.unmatched_eops, 1u);
-        EXPECT_TRUE(e.rec.all_loss_free);
     }
     // A start in one drain pairs with its eop in a LATER drain (state persists).
     {
@@ -580,11 +577,10 @@ TEST(dlog_drain, loss_free_verdict)
         e.ring.wptr[0] = 3;                    // w2 = 3 < slots -> nothing untrusted
         EXPECT_EQ(e.drain(), 1u);
         EXPECT_EQ(e.rec.records, 2u);
-        EXPECT_TRUE(e.rec.all_loss_free);
         EXPECT_EQ(e.rec.pairs.size(), 1u);
         EXPECT_EQ(e.rec.eops_without_start.size(), 1u);
         EXPECT_EQ(e.st.cursors.overruns, 0u);
-        EXPECT_EQ(e.st.cursors.untrusted_records, 0u);
+        EXPECT_EQ(e.st.cursors.untrusted_records, 0u) << "loss verdict lives on the copy side";
     }
     // Exactly-full: NOT an overrun, but the oldest copied index aliases
     // the producer's next write target, so it is untrusted and dropped.

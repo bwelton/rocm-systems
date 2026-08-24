@@ -212,3 +212,49 @@ TEST(stream_error, pollerr_feeds_backstop)
                          {.fd = 1, .events = POLLIN, .revents = POLLERR}};
     EXPECT_FALSE(any_stream_error(backstop, 1)) << "backstop polls control only";
 }
+
+// A stream wake (POLLIN or POLLERR) that copied nothing is unproductive; a bare
+// control nudge is not.
+TEST(stream_error, unproductive_predicate)
+{
+    EXPECT_TRUE(wake_is_unproductive(/*pollin=*/true, /*pollerr=*/false, /*copied=*/0));
+    EXPECT_TRUE(wake_is_unproductive(false, true, 0));
+    EXPECT_FALSE(wake_is_unproductive(true, false, 5)) << "copied something -> productive";
+    EXPECT_FALSE(wake_is_unproductive(false, false, 0)) << "control nudge only -> not a spin";
+}
+
+// The full sticky-POLLERR state transition: the backstop trips and then STAYS
+// tripped through control-only timeouts (it must not re-burst), clearing only on
+// real copy progress. Drives the pure transition the reader loop uses.
+TEST(spin_backstop, sticky_pollerr_latches_until_progress)
+{
+    int  wakes = 0;
+    auto trip  = [&] { return empty_wake_backstop_tripped(wakes); };
+
+    // Unproductive POLLERR wakes (not timed out, not yet tripped) climb the counter.
+    for(int i = 0; i <= kMaxConsecutiveEmptyWakes; ++i)
+    {
+        ASSERT_FALSE(trip()) << "not tripped yet at " << i;
+        wakes = next_empty_wakes(wakes, /*unproductive=*/true, /*copied_any=*/false,
+                                 /*timed_out=*/false, /*backstop_tripped=*/trip());
+    }
+    ASSERT_TRUE(trip()) << "tripped once past the threshold";
+
+    // Now tripped: control-only timeouts (backstop_tripped=true, copied 0) must HOLD
+    // the latch. The old code reset here, re-bursting ~100 Hz.
+    for(int i = 0; i < 1000; ++i)
+        wakes = next_empty_wakes(wakes, /*unproductive=*/false, /*copied_any=*/false,
+                                 /*timed_out=*/true, /*backstop_tripped=*/true);
+    EXPECT_TRUE(trip()) << "a tripped-backstop timeout must not clear the latch";
+
+    // Real copy progress clears it -> the stream is polled again next pass.
+    wakes = next_empty_wakes(wakes, /*unproductive=*/false, /*copied_any=*/true,
+                             /*timed_out=*/false, /*backstop_tripped=*/true);
+    EXPECT_FALSE(trip()) << "copy progress clears the latch";
+
+    // A GENUINE idle timeout (stream polled, did not fire) also clears it.
+    wakes = 5;
+    wakes = next_empty_wakes(wakes, /*unproductive=*/false, /*copied_any=*/false,
+                             /*timed_out=*/true, /*backstop_tripped=*/false);
+    EXPECT_EQ(wakes, 0) << "an untripped idle timeout is real evidence the spin cleared";
+}

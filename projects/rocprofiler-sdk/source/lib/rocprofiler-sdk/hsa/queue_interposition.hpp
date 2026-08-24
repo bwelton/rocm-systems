@@ -218,14 +218,8 @@ create_queue_state(const hsa_queue_t* queue, bool overwrite = false);
 void
 destroy_queue_state(const hsa_queue_t* queue);
 
-// Acquiring the gate drains any in-flight doorbell processing; new admission is
-// already blocked by the earlier close step. The caller MUST hold no hub or
-// owner-registry lock: the enqueue path holds gate_lock while taking those.
-void
-fence_queue_gate(const hsa_queue_t* queue);
-
-// The same fence across EVERY live queue: teardown step 2 and the (a) fence of a
-// hub-aware sync. Same rule -- the caller must hold no hub, registry or gate lock.
+// The fence across EVERY live queue: teardown step 2 and the (a) fence of a
+// hub-aware sync. The caller must hold no hub, registry or gate lock.
 void
 fence_all_queue_gates();
 

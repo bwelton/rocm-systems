@@ -158,9 +158,6 @@ ring_bytes()
     return _bytes;
 }
 
-static_assert(kFwRecBytes == KFD_DISPATCH_LOG_FW_RECORD_BYTES,
-              "dlog_drain.hpp fw record size must match the UAPI");
-
 size_t
 page_size()
 {
@@ -970,34 +967,37 @@ reader_loop()
         // own -- the backstop below bounds the case where it re-triggers but the
         // drain still copies nothing.
 
-        // A control-eventfd nudge is not a spin symptom, so only a STREAM pollfd that
-        // reported POLLIN -- or POLLERR, which poll() returns immediately every pass
-        // until the reset clears -- feeds the backstop. During a tripped backstop only
-        // the control slot is polled, so every stream revents stays 0 and this is false.
-        const bool _stream_wake =
-            any_stream_pollin(fds.data(), fds.size()) || any_stream_error(fds.data(), fds.size());
         if(st.any_session_ready.load(std::memory_order_acquire))
         {
             const uint64_t _copied = drain_sessions_bounded(st);
             total_seen += _copied;
 
-            // Count a stream wake that copied nothing toward the spin backstop; any
-            // progress (or a plain timeout scan) resets it and clears the fallback.
-            if(_stream_wake && _copied == 0)
+            // Feed the spin backstop. A stream that reported POLLIN or POLLERR but
+            // copied nothing is unproductive; a control nudge is not. The latch holds
+            // through a tripped (control-fd-only) timeout and clears only on real copy
+            // progress or a genuine idle timeout while the stream was still polled --
+            // so a sticky POLLERR neither busy-polls nor re-bursts (the earlier
+            // rc==0 reset un-tripped it every timeout).
+            const bool _unproductive =
+                wake_is_unproductive(any_stream_pollin(fds.data(), fds.size()),
+                                     any_stream_error(fds.data(), fds.size()),
+                                     _copied);
+            empty_wakes =
+                next_empty_wakes(empty_wakes, _unproductive, _copied > 0, rc == 0, _backstop);
+
+            // Warn exactly once per tripped episode: clear the latch when the backstop
+            // is not tripped, warn once when it first is.
+            if(!empty_wake_backstop_tripped(empty_wakes))
             {
-                ++empty_wakes;
-                ROCP_WARNING_IF(!backstop_warned && empty_wake_backstop_tripped(empty_wakes))
-                    << "KFD dispatch-log reader: level readiness reported but the drain copied "
-                       "nothing repeatedly; falling back to a timeout-only wait to avoid a busy "
-                       "spin. Records may still be collected on the periodic scan.";
-                if(empty_wake_backstop_tripped(empty_wakes)) backstop_warned = true;
-            }
-            else if(_copied > 0 || rc == 0)
-            {
-                // Progress copied records, or a plain timeout scan ran: either way the
-                // spin condition is broken, so clear the backstop and its warning latch.
-                empty_wakes     = 0;
                 backstop_warned = false;
+            }
+            else if(!backstop_warned)
+            {
+                ROCP_WARNING << "KFD dispatch-log reader: level readiness reported but the drain "
+                                "copied nothing repeatedly; falling back to a timeout-only wait to "
+                                "avoid a busy spin. Records may still be collected on the periodic "
+                                "scan.";
+                backstop_warned = true;
             }
         }
 

@@ -92,7 +92,31 @@ constexpr size_t kMaxSessions = 64;
 // unmatched start belongs to a dispatch whose eop never arrived.
 constexpr uint64_t kLoggingIntervalNs        = 1'000'000'000ull;  // 1 s
 constexpr uint64_t kProcessorEvictIntervalNs = 1'000'000'000ull;  // 1 s
-constexpr uint64_t kStartMaxAgeNs            = 5'000'000'000ull;  // 5 s
+
+// F3: a retained START may belong to a still-running long kernel, so the eviction
+// age MUST exceed the longest real dispatch or a live kernel's START is aged out
+// before its EOP arrives (emitting it start-unknown). The old 5 s bound aged out
+// ordinary multi-second kernels; default to 30 min and let it be tuned in seconds
+// via ROCPROFILER_KFD_DISPATCH_LOG_START_MAX_AGE_SEC. Eviction still bounds
+// pending_starts growth for genuinely orphaned STARTs (queue died mid-dispatch),
+// now paired with the F7 per-GPU hub cap for the fast-churn case. Coordinated with
+// F7: the age is the slow backstop, the hub cap the hard bound.
+constexpr uint64_t kStartMaxAgeSecDefault = 1800;  // 30 min
+
+uint64_t
+start_max_age_ns()
+{
+    const uint64_t _sec = common::get_env<uint64_t>(
+        "ROCPROFILER_KFD_DISPATCH_LOG_START_MAX_AGE_SEC", uint64_t{kStartMaxAgeSecDefault});
+    // Clamp: 0 (or an unparsed 0) would evict everything immediately; an absurd
+    // value could overflow the ns multiply. Bound to [1 s, 7 days].
+    constexpr uint64_t _min_sec = 1;
+    constexpr uint64_t _max_sec = 7ull * 24 * 3600;
+    const uint64_t     _use     = _sec < _min_sec   ? kStartMaxAgeSecDefault
+                                  : _sec > _max_sec ? _max_sec
+                                                    : _sec;
+    return _use * 1'000'000'000ull;
+}
 
 // Overflow depth at which the processor is clearly not keeping up. Not a cap:
 // dropping here would lose records the ring already gave us.
@@ -561,7 +585,7 @@ process_batch(processor_state& proc, const record_batch& batch)
     // backlogged processor ages nothing. starts_evicted is an R1 source counter.
     if(batch.now_ns - _pairing.last_evict_ns >= kProcessorEvictIntervalNs)
     {
-        _pairing.starts_evicted += _pairing.evict_stale(batch.now_ns, kStartMaxAgeNs);
+        _pairing.starts_evicted += _pairing.evict_stale(batch.now_ns, start_max_age_ns());
         _pairing.last_evict_ns = batch.now_ns;
     }
 

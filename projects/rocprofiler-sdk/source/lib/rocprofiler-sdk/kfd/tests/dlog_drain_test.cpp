@@ -300,8 +300,11 @@ TEST(dlog_drain, pairing_core)
 TEST(dlog_drain, evict_stale_starts)
 {
     drain_state st;
-    st.pairing.pending_starts[1] = pair_state::pending_start{100, 1000};  // old
-    st.pairing.pending_starts[2] = pair_state::pending_start{200, 5000};  // fresh
+    // outstanding=1: a live pending_start always carries at least one outstanding
+    // START (the real emplace path seeds it 1). evict_stale returns the count of
+    // stranded STARTs, not keys, so a single-start stale key contributes 1.
+    st.pairing.pending_starts[1] = pair_state::pending_start{100, 1000, 1, false};  // old
+    st.pairing.pending_starts[2] = pair_state::pending_start{200, 5000, 1, false};  // fresh
     EXPECT_EQ(st.pairing.evict_stale(/*now_ns=*/6000, /*max_age_ns=*/2000), 1u);
     EXPECT_EQ(st.pairing.pending_starts.count(1), 0u);
     EXPECT_EQ(st.pairing.pending_starts.count(2), 1u);
@@ -785,7 +788,9 @@ TEST(dlog_drain, ambiguous_key_ages_from_first_start)
     pair_records(b2.data(), b2.size(), st, /*now_ns=*/2000, nop);
     ASSERT_EQ(st.pending_starts.size(), 1u);
     EXPECT_TRUE(st.pending_starts.begin()->second.ambiguous);
-    EXPECT_EQ(st.evict_stale(/*now_ns=*/2500, /*max_age_ns=*/2000), 1u);
+    // Three STARTs are outstanding on this one ambiguous key; evict_stale counts
+    // stranded STARTs, not keys, so aging the key out reports all three.
+    EXPECT_EQ(st.evict_stale(/*now_ns=*/2500, /*max_age_ns=*/2000), 3u);
     EXPECT_TRUE(st.pending_starts.empty());
 }
 

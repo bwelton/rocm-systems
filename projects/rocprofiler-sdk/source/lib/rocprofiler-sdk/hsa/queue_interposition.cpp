@@ -544,8 +544,14 @@ complete_signal_less_dispatch(kfd::signal_less_hub_t::proven&& proven)
 bool
 submit_to_task_group(kfd::signal_less_hub_t::proven& proven)
 {
+    // Check fini status and the non-constructing handler peek BEFORE the
+    // constructing get_async_signal_handler(): a completion arriving during
+    // teardown must take the inline path, not build a fresh worker thread pool
+    // that teardown is already tearing down (or would then have to join).
+    if(registration::get_fini_status() != 0 || !async_signal_handler_exists()) return false;
+
     auto* _tg = get_async_signal_handler();
-    if(!_tg || registration::get_fini_status() != 0) return false;
+    if(!_tg) return false;
 
     // task_group_t::async takes a std::function, which must be copy-constructible;
     // the payload is move-only, so it travels in a shared_ptr.

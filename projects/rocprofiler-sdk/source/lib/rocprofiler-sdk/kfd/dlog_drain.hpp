@@ -30,6 +30,7 @@
 // `region_record_count` slots (a power of two). Multiple queues can multiplex
 // into one region; records carry their own (doorbell_off, dispatch_id).
 
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <string_view>
@@ -213,8 +214,11 @@ struct pair_state
         {
             if(now_ns > it->second.seen_at_ns && now_ns - it->second.seen_at_ns > max_age_ns)
             {
+                // A single key can hold more than one outstanding START (a recycled
+                // doorbell latched it ambiguous); each is a stranded START, so the
+                // telemetry counts outstanding, not one per key.
+                removed += it->second.outstanding;
                 it = pending_starts.erase(it);
-                ++removed;
             }
             else
             {
@@ -267,10 +271,18 @@ copy_pipes(const uint8_t*           records_base,
         uint64_t       scan = cursors.rptr[p];
         if(w < scan)
         {
-            // wptr moved backwards: the stream was reset underneath us. Readiness
-            // uses wptr != rptr, so leaving rptr ahead would report ready forever
-            // while the w > scan drain below never runs. Snap rptr back to wptr in
-            // both the local cursor and the shared rptr[] so the predicates agree.
+            // wptr < rptr. Per the driver contract (kfd_dlog_stream.c): wptr is
+            // monotonic within a stream's lifetime -- it is zeroed only once at
+            // setup, before firmware arms, and a GPU reset sets the fatal latch
+            // (EPOLLERR) WITHOUT regressing wptr. So a live stream cannot legitimately
+            // move wptr backwards; observing it here means a torn/corrupt read of the
+            // volatile mapping (F5/F12), not a reset generation. The safe response is
+            // to drop this region's un-drained span rather than trust a rewound
+            // window that could mis-publish stale slots as fresh: snap rptr up to the
+            // observed wptr (in both the local cursor and the shared rptr[] so
+            // wptr!=rptr readiness agrees) and skip it. No new-generation drain is
+            // attempted because that mid-stream reset-with-wptr-rewind state cannot
+            // occur under the driver contract.
             ++cursors.wptr_regressions;
             cursors.rptr[p] = w;
             __atomic_store_n(&rptr_arr[p], w, __ATOMIC_RELEASE);
@@ -303,6 +315,16 @@ copy_pipes(const uint8_t*           records_base,
         // aliases is untrusted. w is exclusive, so index w2 aliases w2 - slots
         // (power-of-two mask); the boundary the drain sits on when it just keeps up
         // is exactly the one an acquire load of w2 cannot certify -- hence `<=`.
+        //
+        // Acquire fence pairing the plain payload memcpy above with the w2 acquire
+        // load below: the memcpy reads are non-atomic, and an acquire load only
+        // orders operations that follow it, not ones that precede it. Without this
+        // fence a weak-memory CPU (aarch64) could satisfy a payload read AFTER
+        // observing w2, so the untrusted back-patch would test a stale w2 against a
+        // read that actually raced the producer's overwrite. The fence keeps every
+        // memcpy read sequenced before the w2 observation, so the `idx <=
+        // untrusted_upto` test certifies exactly the slots that were read clean.
+        std::atomic_thread_fence(std::memory_order_acquire);
         const uint64_t w2 = __atomic_load_n(&wptr_arr[p], __ATOMIC_ACQUIRE);
         if(w2 >= region_slots)
         {

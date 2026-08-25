@@ -755,13 +755,19 @@ processor_loop()
 
     while(true)
     {
-        // GC closed-window entries on the periodic tick, ABOVE the
-        // pipe-empty continue -- an idle GPU (a queue destroyed after its work
-        // finished, the dominant case) never delivers another batch, so a GC placed
-        // after process_batch would never run and the close_grace_ns bound would be
-        // vacuous. Leaked payloads are ledgered; dropping them here is off the lock.
+        // GC closed-window entries on the periodic tick, but ONLY when the pipe is
+        // empty: an EOP that would resolve a closed window may be sitting in a
+        // backlog behind us, and GC'ing its window first would expire it as a leak
+        // and then drop the EOP as start-unknown. Gating on an empty pipe means we
+        // only expire windows once no queued batch can still close them. The idle
+        // GPU (a queue destroyed after its work finished, the dominant case) still
+        // GCs promptly -- its pipe drains to empty and stays there, so the
+        // close_grace_ns bound is honored. Residual: a GPU whose pipe never empties
+        // (a continuous backlog) defers GC indefinitely, but a continuous backlog
+        // means the processor is actively resolving windows, so nothing is leaking.
+        // Leaked payloads are ledgered; dropping them here is off the lock.
         const uint64_t _gc_now = common::timestamp_ns();
-        if(_gc_now - last_gc_ns >= kProcessorEvictIntervalNs)
+        if(st.pipe.empty() && _gc_now - last_gc_ns >= kProcessorEvictIntervalNs)
         {
             last_gc_ns = _gc_now;
             auto _gc   = signal_less_hub().gc_closed_windows(steady_now_ns());
@@ -998,6 +1004,16 @@ reader_loop()
                 backstop_warned = true;
             }
         }
+        else if(all_live_overflow_empty(st))
+        {
+            // No session is armed, so the ready-set is trivially drained: advance
+            // drain_epoch every pass so a fence blocked on drain progress is not made
+            // to burn its whole timeout waiting for a +2 that drain_sessions_bounded
+            // (only reached when a session IS ready) would otherwise never post. The
+            // overflow guard still holds: a copied-but-unpublished batch must reach
+            // the pipe before the epoch may advance.
+            st.drain_epoch.fetch_add(1, std::memory_order_release);
+        }
 
         // Terminal streams. POLLHUP/POLLNVAL are terminal: the stream will never
         // produce again, so it is drained first (above), then -- only once it is
@@ -1043,8 +1059,12 @@ reader_loop()
             }
 
             // Drain-first-then-quarantine: defer while records remain so terminal
-            // records are not discarded at the bounded-pass cap.
-            if(session_has_pending(_s)) continue;
+            // records are not discarded at the bounded-pass cap. session_has_pending
+            // only inspects the ring; a batch already copied into this session's
+            // reader-owned overflow deque but not yet spilled to the pipe would be
+            // stranded by quarantine (copy_records skips !ready sessions), so defer
+            // while overflow is non-empty too.
+            if(session_has_pending(_s) || !_s.overflow.empty()) continue;
 
             log_stream_status(_s);
             ROCP_INFO << fmt::format(

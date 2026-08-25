@@ -57,6 +57,15 @@ namespace
 uint64_t
 gpu_tick_now(const CoreApiTable& core, hsa_agent_t agent)
 {
+// HSA_AMD_AGENT_INFO_CLOCK_COUNTERS / hsa_amd_clock_counters_t were added at HSA
+// AMD interface 1.11 (ROCm 7.0). Older installed headers (e.g. the 6.2/6.3/6.4
+// release-compatibility builds) don't declare them at all, so this whole path is
+// compiled out there; the caller's existing clock-failure handling (poison the
+// slot / take the signal path) is exactly the right degraded behavior when the
+// query itself can't be made.
+#if defined(HSA_AMD_INTERFACE_VERSION_MAJOR) &&                                                    \
+    (HSA_AMD_INTERFACE_VERSION_MAJOR > 1 ||                                                        \
+     (HSA_AMD_INTERFACE_VERSION_MAJOR == 1 && HSA_AMD_INTERFACE_VERSION_MINOR >= 11))
     hsa_amd_clock_counters_t c{};
     if(core.hsa_agent_get_info_fn == nullptr) return 0;
     if(core.hsa_agent_get_info_fn(agent,
@@ -67,6 +76,11 @@ gpu_tick_now(const CoreApiTable& core, hsa_agent_t agent)
     // real t_open/t_close and boundary reasoning never sees a wrapped tick.
     if(c.gpu_clock_counter == 0 || c.gpu_clock_counter == kfd::kWindowOpen) return 0;
     return c.gpu_clock_counter;
+#else
+    (void) core;
+    (void) agent;
+    return 0;
+#endif
 }
 
 // HSA Intercept Functions (create_queue/destroy_queue)

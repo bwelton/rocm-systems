@@ -646,6 +646,22 @@ log_stream_status(const dlog_session& s)
                              args.status.target_exit_count);
 }
 
+// Read the STREAM_OP_STATUS flags word (F11 FATAL detection). Returns 0 on a dead
+// fd or a failed ioctl: 0 has no bits set, so the FATAL test fails and the caller
+// falls back to the recoverable-reset handling -- safe, because a genuinely fatal
+// stream also stops producing and will re-assert POLLERR (or HUP) on the next pass.
+// Unlike log_stream_status this returns the word so a data decision can be made:
+// FATAL is the one status bit that gates handling, per the driver contract.
+uint64_t
+read_stream_status_flags(const dlog_session& s)
+{
+    if(s.stream_fd < 0) return 0;
+    auto args = kfd_dlog_stream_args{};
+    args.op   = KFD_DLOG_STREAM_OP_STATUS;
+    if(ioctl(s.stream_fd, KFD_DLOG_STREAM_IOC, &args) != 0) return 0;
+    return args.status.status;
+}
+
 void
 stop_reader()
 {
@@ -653,7 +669,8 @@ stop_reader()
     if(!st.running.load(std::memory_order_acquire)) return;
 
     // Latch unavailable before the join so no dispatch can acquire a correlation
-    // key against a reader that is on its way out (cleared again below).
+    // key against a reader that is on its way out (cleared again below only on a
+    // non-finalize stop).
     st.reader_unavailable.store(true, std::memory_order_release);
     st.stop.store(true, std::memory_order_release);
     const int _wake = st.wake_fd.load(std::memory_order_acquire);
@@ -668,26 +685,32 @@ stop_reader()
     // only shrink. The processor then drains what is left and exits.
     if(st.processor_thread.joinable()) st.processor_thread.join();
 
-    // Teardown runs without taking setup_mu on purpose: it is only safe because the
-    // caller (registration::finalize) tears down queue interception
-    // (queue_controller_fini) BEFORE kfd::finalize(), so no interceptor thread can
-    // still be inside ensure_reader_session()/setup_session() by the time we get
-    // here, and finalize itself is std::call_once (single-threaded). If that ordering
-    // ever changes, this teardown must take st.setup_mu to serialize against a
-    // concurrent setup_session(). The reader thread is already stopped+joined above.
-    // Belt-and-suspenders against a late dispatch in the teardown window:
-    // establish_session() additionally refuses when registration::get_fini_status()
-    // != 0, so once finalization has started a dispatch can no longer re-arm the
-    // reader even if it slips past the reader_unavailable latch this function set.
-    const size_t _n = st.session_count.load(std::memory_order_acquire);
-    for(size_t i = 0; i < _n; ++i)
+    // Teardown takes setup_mu to serialize against a concurrent establish_session()/
+    // setup_session(). Reader teardown now runs BEFORE queue_controller_fini, so an
+    // interceptor thread can still be inside establish_session() when we get here --
+    // the old "queue interception torn down first, so nobody is in setup" assumption
+    // no longer holds. The reader/processor threads are already stopped+joined above;
+    // setup_mu makes the session-array teardown and the establish_session() start
+    // path mutually exclusive. establish_session() re-checks get_fini_status() and
+    // reader_unavailable UNDER setup_mu, so a racing dispatch either finished its
+    // setup before us (torn down here) or refuses after us.
     {
-        st.sessions[i].ready.store(false, std::memory_order_release);
-        teardown_session(&st.sessions[i]);
+        auto         _lk = std::lock_guard<std::mutex>{st.setup_mu};
+        const size_t _n  = st.session_count.load(std::memory_order_acquire);
+        for(size_t i = 0; i < _n; ++i)
+        {
+            st.sessions[i].ready.store(false, std::memory_order_release);
+            teardown_session(&st.sessions[i]);
+        }
+        st.session_count.store(0, std::memory_order_release);
+        st.any_session_ready.store(false, std::memory_order_release);
+        // Finalize-path stop: leave reader_unavailable LATCHED so a dispatch that
+        // slipped past establish_session()'s pre-lock checks cannot re-arm the reader
+        // under setup_mu after us. A non-finalize stop (a client detach that may
+        // re-attach) clears it so a later establish_session() can restart the reader.
+        if(registration::get_fini_status() == 0)
+            st.reader_unavailable.store(false, std::memory_order_release);
     }
-    st.session_count.store(0, std::memory_order_release);
-    st.any_session_ready.store(false, std::memory_order_release);
-    st.reader_unavailable.store(false, std::memory_order_release);
     if(st.kfd_fd >= 0)
     {
         ::close(st.kfd_fd);
@@ -1041,6 +1064,36 @@ reader_loop()
 
             if(_act == terminal_action::keep_live)
             {
+                // F11: POLLERR alone is usually a recoverable reset, but a GPU reset
+                // raises the FATAL latch (EPOLLERR without HUP -- fatal and terminal
+                // are independent latches in the driver) after which the stream never
+                // produces again ("no live consumer, do not arm"). Read STREAM_OP_STATUS
+                // to tell them apart; FATAL is terminal.
+                if((read_stream_status_flags(_s) & KFD_DLOG_STATUS_FATAL) != 0)
+                {
+                    // Drain-first: defer while records remain (the top-of-loop drain
+                    // already ran this pass; firmware produces nothing more after
+                    // FATAL, so this converges) so no already-published record is lost.
+                    if(session_has_pending(_s) || !_s.overflow.empty()) continue;
+                    log_stream_status(_s);
+                    ROCP_WARNING << fmt::format(
+                        "KFD dispatch-log: gpu_id={} stream FATAL (revents=0x{:x}); GPU reset, "
+                        "draining, quarantining, and disabling signal-less process-wide",
+                        _s.gpu_id,
+                        static_cast<unsigned>(fds[k].revents));
+                    // Clear ready before quarantine so find_session()/establish_session()
+                    // stop handing out keys for a stream that can never deliver them.
+                    _s.ready.store(false, std::memory_order_release);
+                    _s.quarantined   = true;
+                    _quarantined_any = true;
+                    // Smallest safe containment: the reset invalidated the clock domain
+                    // this stream's windows were opened against, so drop the whole
+                    // signal-less path process-wide (hub disable latch drains+ledgers
+                    // live entries) rather than risk mis-windowing against a reset clock.
+                    signal_less_disable_permanently();
+                    continue;
+                }
+
                 // Recoverable reset: describe it ONCE per episode -- POLLERR is
                 // returned by poll() every pass, so an unlatched warning would spin
                 // the log -- then keep the stream live. The wake already fed the
@@ -1403,6 +1456,12 @@ establish_session(uint32_t gpu_id, bool latch_retryable)
         return _existing->ready.load(std::memory_order_acquire);
 
     auto lk = std::lock_guard<std::mutex>{st.setup_mu};
+    // Re-check finalization UNDER setup_mu: the pre-lock get_fini_status() check
+    // above can pass and finalization then begin before we take the lock. stop_reader()
+    // sets reader_unavailable and tears down sessions while holding this same lock, so
+    // re-checking both here closes the window where we would setup_session() into an
+    // array stop_reader() is concurrently clearing.
+    if(registration::get_fini_status() != 0) return false;
     // Re-check under the lock: another thread may have armed this GPU meanwhile.
     if(auto* _existing = find_session(st, gpu_id))
         return _existing->ready.load(std::memory_order_relaxed);

@@ -771,7 +771,16 @@ stop_reader()
     ROCP_INFO << "KFD dispatch-log reader: stopped";
 }
 
-reader_state::~reader_state() { stop_reader(); }
+reader_state::~reader_state()
+{
+    // F13 part 2: in a fork child (D6's unconditional fork generation) the reader
+    // thread does not exist and setup_mu / the session containers may be mid-mutation
+    // by a vanished thread. Skip stop_reader()'s join+teardown -- the same treatment
+    // D6 gives TaskGroup (skip the dangerous thread work; the child abandoned this
+    // state via disable_reader_in_child). Value members destruct as they do there.
+    if(internal_threading::fork_stale()) return;
+    stop_reader();
+}
 
 // pthread_atfork child handler. Only the forking thread survives, so this does
 // atomic stores and fd/mapping drops only -- no lock, no allocation, no join.
@@ -793,18 +802,23 @@ disable_reader_in_child()
     // Not detach(): that would leave the handle believing a thread exists.
     new(&st.thread) std::thread{};
     new(&st.processor_thread) std::thread{};
-    // Drop the reference WITHOUT closing (§3.8): the persistent wake eventfd is
-    // owned by the parent; closing it here would corrupt the parent's descriptor. A
-    // child that later starts a reader creates its own (wake_fd < 0).
+    // Drop the reference WITHOUT closing (§3.8): the persistent wake eventfd's number
+    // must never be recycled under the parent's nudge_reader; the child sets it -1 so
+    // its own nudge is inert and a later child reader creates a fresh one.
     st.wake_fd.store(-1, std::memory_order_relaxed);
+    // F13: close the inherited fds/maps. After fork the child has its own fd table,
+    // so close()/munmap() here release the child's copies WITHOUT touching the
+    // parent's descriptors (the old "corrupts the parent" comment was wrong). Both
+    // are async-signal-safe, which the atfork child handler requires.
+    if(st.kfd_fd >= 0) ::close(st.kfd_fd);
     st.kfd_fd = -1;
-    // Dropping ownership without freeing: the parent still owns them, and a free
-    // here would corrupt its state.
     const size_t _n = st.session_count.load(std::memory_order_relaxed);
     for(size_t i = 0; i < _n && i < kMaxSessions; ++i)
     {
         st.sessions[i].ready.store(false, std::memory_order_relaxed);
-        st.sessions[i].smap      = MAP_FAILED;
+        if(st.sessions[i].smap != MAP_FAILED) munmap(st.sessions[i].smap, st.sessions[i].smap_len);
+        st.sessions[i].smap = MAP_FAILED;
+        if(st.sessions[i].stream_fd >= 0) ::close(st.sessions[i].stream_fd);
         st.sessions[i].stream_fd = -1;
         // Same reuse hazard as teardown_session(): session_count is zeroed here, so
         // any later re-arm in the child reuses these slots. Reset the drain cursors

@@ -27,7 +27,9 @@
 #include "lib/rocprofiler-sdk/kfd/dispatch_hub.hpp"
 #include "lib/rocprofiler-sdk/kfd/complete_signal_less_dispatch.hpp"
 #include "lib/rocprofiler-sdk/kfd/doorbell_map.hpp"
+#include "lib/rocprofiler-sdk/kfd/env_parse.hpp"
 #include "lib/rocprofiler-sdk/kfd/owner_registry.hpp"
+#include "lib/rocprofiler-sdk/kfd/record_pipe.hpp"
 
 #include <gtest/gtest.h>
 
@@ -828,4 +830,185 @@ TEST(fork_safety, forked_child_short_circuits_and_survives_normal_exit)
 
     EXPECT_EQ(parent_only.pending_count(), 1u);
     EXPECT_TRUE(end_nostart(parent_only, key_of(9, 1), 300).has_value());
+}
+
+// ---------------------------------------------------------------------------
+// D9 (F7) per-GPU cap ARITHMETIC seam. hub_cap_need is the pure branch the review
+// flagged: it must never form `live + batch` (overflow) or subtract into a wrap on
+// a healthy GPU (the underflow that would evict everything). Spec 1191-1202,1227-1230.
+// ---------------------------------------------------------------------------
+TEST(HubCapArithmetic, checked_shortfall_never_wraps)
+{
+    // cap 1, empty GPU: a one-entry batch fits; a two-entry batch needs one victim.
+    EXPECT_EQ(hub_cap_need(/*live=*/0, /*batch=*/1, /*cap=*/1), 0u);
+    EXPECT_EQ(hub_cap_need(0, 2, 1), 1u);
+
+    // A batch LARGER than the whole cap must report the exact shortfall, never wrap
+    // into "no shortfall" (the `live + batch - cap` overflow bug).
+    EXPECT_EQ(hub_cap_need(0, 5, 2), 3u);
+
+    // live == cap exactly with a one-entry batch takes the shortfall path.
+    EXPECT_EQ(hub_cap_need(1, 1, 1), 1u);
+    EXPECT_EQ(hub_cap_need(10, 1, 10), 1u);
+
+    // live < cap on a healthy GPU takes ZERO victims -- the underflow regression the
+    // `live + batch - cap` form causes (it would wrap to a huge need here).
+    EXPECT_EQ(hub_cap_need(1, 1, 10), 0u);
+    EXPECT_EQ(hub_cap_need(5, 1, 10), 0u);
+
+    // live > cap: exact overflow-free shortfall.
+    EXPECT_EQ(hub_cap_need(12, 3, 10), 5u);
+}
+
+// ---------------------------------------------------------------------------
+// D2 (F4) GC gate predicate + counter protocol. The predicate is pure (all four
+// combos); the reserve->publish counter balance is exercised through the real
+// copy/spill helpers. Spec 1324-1329.
+// ---------------------------------------------------------------------------
+TEST(GcGate, predicate_truth_table)
+{
+    EXPECT_TRUE(gc_gate_open(/*inflight=*/0, /*pipe_empty=*/true));  // only open state
+    EXPECT_FALSE(gc_gate_open(1, true)) << "copied-but-unpublished record in flight";
+    EXPECT_FALSE(gc_gate_open(0, false)) << "pipe not drained";
+    EXPECT_FALSE(gc_gate_open(3, false));
+}
+
+// The reader-published in-flight counter is reserved before a record leaves the
+// ring and discharged at publish, so a full copy->publish cycle nets to 0 and the
+// gate reopens; while a batch sits unpublished in overflow the counter stays > 0.
+TEST(GcGate, spill_publish_balances_the_inflight_counter)
+{
+    auto pipe     = record_pipe<4>{};
+    auto overflow = std::deque<record_batch>{};
+    auto inflight = std::atomic<uint64_t>{0};
+
+    // Two batches parked in overflow, reserved by the (simulated) copy: 3 + 2 = 5.
+    auto b0 = record_batch{};
+    b0.records.resize(3);
+    auto b1 = record_batch{};
+    b1.records.resize(2);
+    overflow.emplace_back(std::move(b0));
+    overflow.emplace_back(std::move(b1));
+    inflight.fetch_add(5, std::memory_order_release);  // reserve-per-region analogue
+
+    EXPECT_FALSE(gc_gate_open(inflight.load(std::memory_order_acquire), pipe.empty()))
+        << "GC gated while copied records sit unpublished in overflow";
+
+    ASSERT_TRUE(spill_overflow_to_pipe(pipe, overflow, &inflight));
+    EXPECT_EQ(inflight.load(std::memory_order_acquire), 0u) << "every reservation discharged";
+    EXPECT_FALSE(pipe.empty()) << "batches are now visible to the processor";
+
+    // Drain the pipe; only then is the gate open.
+    while(pipe.peek() != nullptr)
+        pipe.pop();
+    EXPECT_TRUE(gc_gate_open(inflight.load(std::memory_order_acquire), pipe.empty()));
+}
+
+// ---------------------------------------------------------------------------
+// D8 shared env parse contract (env_long_in_range): reject-and-default, never
+// clamp; one verdict per case. Spec 1018-1040. Uses a private env var so no other
+// accessor's cached static-const read is disturbed.
+// ---------------------------------------------------------------------------
+TEST(EnvLongInRange, reject_and_default_never_clamp)
+{
+    const char* var = "ROCPROFILER_KFD_DLOG_TEST_ENVLONG";
+    auto        set = [&](const char* v) { ::setenv(var, v, 1); };
+
+    ::unsetenv(var);
+    EXPECT_FALSE(env_long_in_range(var, 0, 1000).has_value()) << "unset -> nullopt (caller default)";
+
+    set("100");
+    EXPECT_EQ(env_long_in_range(var, 0, 1000).value_or(-1), 100);  // valid
+
+    set("0");
+    EXPECT_EQ(env_long_in_range(var, 0, 1000).value_or(-1), 0) << "0 is in-range here, honored";
+
+    set("100junk");
+    EXPECT_FALSE(env_long_in_range(var, 0, 1000).has_value()) << "trailing junk rejected";
+
+    set("100 ");
+    EXPECT_FALSE(env_long_in_range(var, 0, 1000).has_value()) << "trailing whitespace rejected";
+
+    set("-5");
+    EXPECT_FALSE(env_long_in_range(var, 0, 1000).has_value()) << "below range rejected";
+
+    set("1001");
+    EXPECT_FALSE(env_long_in_range(var, 0, 1000).has_value()) << "above range rejected, not clamped";
+
+    set("4294967296");  // > INT_MAX: must not be narrowed into range
+    EXPECT_FALSE(env_long_in_range(var, 0, 1000).has_value()) << "above INT_MAX rejected, not narrowed";
+
+    set("1000");
+    EXPECT_EQ(env_long_in_range(var, 0, 1000).value_or(-1), 1000) << "upper endpoint accepted";
+
+    ::unsetenv(var);
+}
+
+// ---------------------------------------------------------------------------
+// D5 (F2) hub primitives: leak_below_seq neutralizes the pre-unload set (closed ->
+// erase, open -> tombstone), tombstones are not record_kernel_end candidates, are
+// excluded from pending_count(_below), and GC erases them WITHOUT re-ledgering.
+// Spec 574-638, 747-757.
+// ---------------------------------------------------------------------------
+
+// D5(d) tombstone guard: after leak_below_seq neutralizes an OPEN-window entry, the
+// same raw key is refused while the window is open, a delayed EOP proves nothing,
+// and once the window closes past the grace the tombstone is GC-erased with no
+// second ledger entry beyond the one leak_below_seq already made.
+TEST(DispatchHub, d5_tombstone_guards_key_and_gc_erases_without_re_ledger)
+{
+    reset_disable();
+    auto hub = hub_t{};
+    auto w   = mk_window(5, /*t_open=*/100);  // open window
+    ASSERT_TRUE(register_win(hub, key_of(5, 1), w, /*corr_id=*/11));
+    const uint64_t S = hub.current_seq();  // freeze the at-risk set = {seq < S}
+    ASSERT_EQ(hub.pending_count(), 1u);
+    ASSERT_EQ(hub.pending_count_below(S), 1u);
+
+    // Step 2: neutralize. The open-window entry becomes a tombstone (leaked+ledgered
+    // once) but stays in m_entries to keep the admission guard.
+    auto loss = hub.leak_below_seq(S);
+    EXPECT_EQ(loss.second.dispatches, 1u);
+    EXPECT_TRUE(hub.is_ledgered(11)) << "leaked exactly once by leak_below_seq";
+    EXPECT_EQ(hub.pending_count(), 0u) << "tombstone excluded from pending_count";
+    EXPECT_EQ(hub.pending_count_below(S), 0u) << "and from pending_count_below";
+
+    // Admission guard held: the same raw key is refused while the window is open.
+    EXPECT_FALSE(register_win(hub, key_of(5, 1), mk_window(5, 300), /*corr_id=*/22))
+        << "same-key re-registration refused while the tombstone's window is open";
+
+    // A delayed EOP proves nothing against a tombstone (no candidate either way).
+    EXPECT_FALSE(end_start(hub, key_of(5, 1), 150, 200).has_value());
+    EXPECT_FALSE(end_nostart(hub, key_of(5, 1), 200).has_value());
+
+    // Close the window past its grace: GC erases the tombstone with NO new loss.
+    w->t_close.store(400, std::memory_order_release);
+    w->gc_deadline_ns = 1000;
+    auto [gc_leaked, gc_stats] = hub.gc_closed_windows(/*now_ns=*/1000);
+    EXPECT_TRUE(gc_leaked.empty()) << "tombstone erased without a second leaked payload";
+    EXPECT_EQ(gc_stats.dispatches, 0u) << "and without a second loss count";
+    EXPECT_EQ(hub.pending_count(), 0u);
+}
+
+// A closed-window entry in the pre-unload set is erased outright by leak_below_seq
+// (not tombstoned), and the hub stays running (unlike drain_for_teardown).
+TEST(DispatchHub, d5_leak_below_seq_erases_closed_and_stays_running)
+{
+    reset_disable();
+    auto hub = hub_t{};
+    auto w   = mk_window(6, /*t_open=*/100, /*t_close=*/200);  // already closed
+    ASSERT_TRUE(register_win(hub, key_of(6, 1), w, /*corr_id=*/30));
+    const uint64_t S = hub.current_seq();
+
+    auto loss = hub.leak_below_seq(S);
+    EXPECT_EQ(loss.second.dispatches, 1u);
+    EXPECT_TRUE(hub.is_ledgered(30));
+    EXPECT_EQ(hub.pending_count(), 0u);
+    EXPECT_EQ(hub.mode(), session_mode::running) << "leak_below_seq does not stop the hub";
+
+    // Post-S registrations are untouched by a subsequent leak_below_seq(S).
+    ASSERT_TRUE(register_win(hub, key_of(7, 1), mk_window(7, 500), /*corr_id=*/31));
+    auto loss2 = hub.leak_below_seq(S);
+    EXPECT_EQ(loss2.second.dispatches, 0u) << "seq >= S is not in the frozen set";
+    EXPECT_EQ(hub.pending_count(), 1u);
 }

@@ -88,14 +88,29 @@ struct loss_stats
 // Sole bound on hub growth for entries whose window never closes (gc_closed_windows
 // only reaps closed windows; F3's start_max_age_ns ages pending_starts, not the hub
 // -- the two are unrelated). Env ROCPROFILER_KFD_DISPATCH_LOG_MAX_PENDING_PER_GPU,
-// default 65536, accepted range [1, 4194304], read once (F3 pattern). Reject-and-
+// default 2000000, accepted range [1, 4194304], read once (F3 pattern). Reject-and-
 // default via D8's parse contract; the upper limit keeps cap far below SIZE_MAX so
 // the register_batch comparisons cannot be defeated by an absurd value.
+//
+// Sizing (empirically validated, not the original ~100 B "few MB" estimate): a
+// graph-launch burst workload (hipGraphLaunch, e.g. 1024-node graph x 1000 iters)
+// legitimately keeps hundreds of thousands of dispatches in flight relative to the
+// reader/processor retirement rate -- an order of magnitude above the old 65536
+// default, which refused 16-41% of dispatches and forced the slower signal path,
+// erasing most of the signal-less speedup. At ~100 B/entry the 2M default costs
+// ~190-200 MB per GPU at worst. Why not a "medium" cap: collect_cap_victims_locked
+// is an O(live-entries-for-that-GPU) scan+sort under the single hub mutex, so a cap
+// a realistic workload still exceeds is WORSE than a small cap (cheap scans) or a
+// large one (scans essentially never fire) -- a mid cap that trips constantly cost
+// +408% in the benchmark. Residual (accepted, not re-engineered here): a workload
+// whose genuine peak concurrency exceeds 2M, or a real EOP-loss leak growing
+// unboundedly toward the cap, still pays that eviction-scan cost; a proper fix needs
+// a per-GPU secondary index for eligible-victim lookup, out of scope for this fix.
 inline size_t
 hub_max_pending_per_gpu()
 {
     static const size_t _v = []() -> size_t {
-        constexpr long _dflt = 65'536;
+        constexpr long _dflt = 2'000'000;
         auto _v = env_long_in_range("ROCPROFILER_KFD_DISPATCH_LOG_MAX_PENDING_PER_GPU", 1, 4'194'304);
         return static_cast<size_t>(_v.value_or(_dflt));
     }();

@@ -63,6 +63,9 @@
 #include <array>
 #include <atomic>
 #include <cstring>
+#include <functional>
+#include <mutex>
+#include <shared_mutex>
 #include <thread>
 #include <vector>
 
@@ -75,6 +78,18 @@ namespace queue_interposition
 namespace
 {
 auto s_active_queue_interposition_consumers = std::atomic<uint32_t>{0};
+
+// Makes the inline pool's construct-and-submit region mutually exclusive with
+// interposition_sync()'s join. Submitters hold it SHARED; the sync takes it
+// EXCLUSIVE, so a submitter mid-construction cannot slip a task past a sync that
+// already read "not constructed". A leaf lock: it nests inside g_submit_gate
+// (shared) on the hand_off_proven() path, never the reverse.
+std::shared_mutex g_handler_gate;
+
+// Set with release right after the inline pool's static initializer completes, so
+// interposition_sync() can tell "constructed, must join" from "never constructed"
+// without itself constructing the pool. Acquire-loaded by the exists-check.
+std::atomic<bool> g_async_handler_constructed{false};
 
 // NOTE:
 //  - "installed" is for checking whether HSA functions have been passed
@@ -307,10 +322,13 @@ ring_buffer_writer(const void* pkts, uint64_t pkt_count)
     }
 }
 
-auto
+bool
 async_signal_handler_exists()
 {
-    return common::static_object<internal_threading::task_group_t>::get();
+    // Acquire pairs with the release store in get_async_signal_handler(): a true
+    // read means the pool is fully constructed. Never reads the raw m_object
+    // pointer, which a concurrent constructor may be publishing (TSan race).
+    return g_async_handler_constructed.load(std::memory_order_acquire);
 }
 }  // namespace
 
@@ -354,7 +372,36 @@ get_async_signal_handler()
             static_cast<create_task_group_fn_t>(&internal_threading::create_task_group),
             get_async_signal_handler_thread_count());
 
+    // Release-store unconditionally on every call, AFTER the static initializer:
+    // the constructing thread's store is ordered after the constructor, and any
+    // other thread reached here only by acquiring the same static guard, so it
+    // carries the construction in its happens-before chain too. Must NOT go in
+    // construct_via_function's call_once, which runs before the object exists.
+    g_async_handler_constructed.store(true, std::memory_order_release);
+
     return _v;
+}
+
+// The ONLY caller of get_async_signal_handler()->async(). Makes the
+// construct-and-submit region mutually exclusive with interposition_sync() so a
+// task can never be queued on a pool the sync already decided not to join.
+// Consumes `task` only on the path that returns true: every false return happens
+// before the std::move, so a rejected task is destroyed intact by the caller.
+bool
+submit_inline_async(std::function<void()>&& task, bool refuse_during_fini)
+{
+    // 1. FIRST, before any lock: a child forked while a vanished parent thread
+    // held g_handler_gate can never acquire it, so testing staleness after taking
+    // the gate would deadlock the child instead of letting it defer/skip.
+    if(internal_threading::fork_stale()) return false;
+    // 2. construct+submit region, shared so concurrent submitters proceed together.
+    auto _g = std::shared_lock<std::shared_mutex>{g_handler_gate};
+    // 3. Inside the region: a submitter that read fini==0 then blocked on the gate
+    // must still be refused, or it would submit after the exclusive sync section.
+    if(refuse_during_fini && registration::get_fini_status() != 0) return false;
+    // 4. Constructs the pool on first real use (correct for signal-less work).
+    get_async_signal_handler()->async(std::move(task));
+    return true;
 }
 
 bool
@@ -544,19 +591,18 @@ complete_signal_less_dispatch(kfd::signal_less_hub_t::proven&& proven)
 bool
 submit_to_task_group(kfd::signal_less_hub_t::proven& proven)
 {
-    // Check fini status and the non-constructing handler peek BEFORE the
-    // constructing get_async_signal_handler(): a completion arriving during
-    // teardown must take the inline path, not build a fresh worker thread pool
-    // that teardown is already tearing down (or would then have to join).
-    if(registration::get_fini_status() != 0 || !async_signal_handler_exists()) return false;
-
-    auto* _tg = get_async_signal_handler();
-    if(!_tg) return false;
-
-    // task_group_t::async takes a std::function, which must be copy-constructible;
-    // the payload is move-only, so it travels in a shared_ptr.
+    // task_group_t::async takes a copy-constructible std::function but the payload
+    // is move-only, so it travels in a shared_ptr the wrapper keeps. On refusal
+    // (fork-stale or fini) the primitive returns before consuming the task, so the
+    // payload is restored intact and the caller defers it -- packaging it after a
+    // refusable call would strand a moved-from payload and never retire its id.
     auto _held = std::make_shared<kfd::signal_less_hub_t::proven>(std::move(proven));
-    _tg->async([_held]() { complete_signal_less_dispatch(std::move(*_held)); });
+    if(!submit_inline_async([_held]() { complete_signal_less_dispatch(std::move(*_held)); },
+                            /*refuse_during_fini=*/true))
+    {
+        proven = std::move(*_held);
+        return false;
+    }
     return true;
 }
 
@@ -1061,7 +1107,10 @@ write_interceptor(Queue*                                queue,
             if(deferred_async_tasks)
                 deferred_async_tasks->emplace_back(std::move(_task));
             else
-                get_async_signal_handler()->async(std::move(_task));
+                // Signal path: refuse_during_fini=false. This task owns the
+                // queue_info_session and performs its correlation-id releases, so
+                // refusing during fini would strand those ids -- behaviour unchanged.
+                submit_inline_async(std::move(_task), /*refuse_during_fini=*/false);
         }
     };
 
@@ -1263,7 +1312,7 @@ process_doorbell_impl(const queue_state_ptr_t& state,
     lock.unlock();
 
     for(auto& itr : deferred_async_tasks)
-        get_async_signal_handler()->async(std::move(itr));
+        submit_inline_async(std::move(itr), /*refuse_during_fini=*/false);
 }
 
 std::shared_ptr<QueueState>
@@ -1489,14 +1538,27 @@ notify_queue_interposition_consumer_context_stopped(const context::context* ctx)
 void
 interposition_sync()
 {
-    if(async_signal_handler_exists())  // query without constructing
+    // FIRST, before the gate: an inherited g_handler_gate held by a vanished parent
+    // thread is unacquirable, so a staleness check placed after it never runs. A
+    // fork child owns no inline workers, so there is nothing to join.
+    if(internal_threading::fork_stale()) return;
+
+    // Take the gate EXCLUSIVE to wait out every submitter already inside
+    // submit_inline_async(), then read the constructed flag: it is now either true
+    // with a fully constructed pool or false with provably no submitter in flight,
+    // closing the flag-alone ordering gap. Release BEFORE join(): joining under the
+    // exclusive lock would block every submitter for the join, which runs tasks
+    // that may re-enter. Precondition: callers have already closed their submission
+    // source (fini latch / D5 neutralization) or a later submitter escapes this.
+    bool _constructed = false;
     {
-        constexpr auto async_only = true;
-        if(auto* tg = get_async_signal_handler(); tg)
-        {
-            tg->join(async_only);
-        }
+        auto _g      = std::unique_lock<std::shared_mutex>{g_handler_gate};
+        _constructed = async_signal_handler_exists();
     }
+    if(!_constructed) return;
+
+    constexpr auto async_only = true;
+    if(auto* tg = get_async_signal_handler(); tg) tg->join(async_only);
 }
 
 void

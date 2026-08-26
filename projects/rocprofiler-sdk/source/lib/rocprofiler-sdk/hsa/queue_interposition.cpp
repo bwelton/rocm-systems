@@ -1454,7 +1454,14 @@ create_queue_state(const hsa_queue_t* queue, bool overwrite)
     // release below orders this plain-bool write for every reader.
     state->rdid_valid = true;
 
+    // Get-or-create UNDER the final wlock: the pre-check above is a separate rlock, so
+    // two concurrent dynamic-discovery lookups of the same queue could both miss and
+    // both publish, splitting D8's drain_mu across two live states (real_rdid UAF).
+    // Re-checking here keeps exactly one live QueueState per queue; a loser discards
+    // its just-built state harmlessly (refcount drops).
     return get_queue_registry().wlock([&](auto& map) {
+        auto it = map.find(queue);
+        if(it != map.end() && it->second) return it->second;
         map[queue] = state;
         return state;
     });

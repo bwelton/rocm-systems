@@ -903,14 +903,16 @@ processor_loop()
         ROCP_WARNING << fmt::format(
             "KFD dispatch-log pairing census (gpu_id={}): {} START record(s) drained, {} EOP "
             "record(s) drained, {} EOP(s) unmatched, {} START(s) overwritten on a live key, {} "
-            "ambiguous EOP(s) dropped, {} START(s) evicted stale, {} START(s) still retained at "
-            "exit",
+            "ambiguous EOP(s) dropped, {} equal-tick EOP(s) dropped, {} stale EOP(s) dropped, {} "
+            "START(s) evicted stale, {} START(s) still retained at exit",
             _gpu_itr.first,
             _p.starts_seen,
             _p.eops_seen,
             _p.unmatched_eops,
             _p.starts_overwritten,
             _p.ambiguous_pairs,
+            _p.equal_tick_drops,
+            _p.stale_eop_drops,
             _p.starts_evicted,
             _p.pending_starts.size());
     }

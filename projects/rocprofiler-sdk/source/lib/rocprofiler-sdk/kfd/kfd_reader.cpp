@@ -106,16 +106,21 @@ constexpr uint64_t kStartMaxAgeSecDefault = 1800;  // 30 min
 uint64_t
 start_max_age_ns()
 {
-    const uint64_t _sec = common::get_env<uint64_t>(
-        "ROCPROFILER_KFD_DISPATCH_LOG_START_MAX_AGE_SEC", uint64_t{kStartMaxAgeSecDefault});
-    // Clamp: 0 (or an unparsed 0) would evict everything immediately; an absurd
-    // value could overflow the ns multiply. Bound to [1 s, 7 days].
-    constexpr uint64_t _min_sec = 1;
-    constexpr uint64_t _max_sec = 7ull * 24 * 3600;
-    const uint64_t     _use     = _sec < _min_sec   ? kStartMaxAgeSecDefault
-                                  : _sec > _max_sec ? _max_sec
-                                                    : _sec;
-    return _use * 1'000'000'000ull;
+    // Read the env once: this runs every processor batch and common::get_env
+    // scans environ, which is not thread-safe against concurrent env mutation.
+    static const uint64_t _cached = []() {
+        const uint64_t _sec = common::get_env<uint64_t>(
+            "ROCPROFILER_KFD_DISPATCH_LOG_START_MAX_AGE_SEC", uint64_t{kStartMaxAgeSecDefault});
+        // Clamp: 0 (or an unparsed 0) would evict everything immediately; an absurd
+        // value could overflow the ns multiply. Bound to [1 s, 7 days].
+        constexpr uint64_t _min_sec = 1;
+        constexpr uint64_t _max_sec = 7ull * 24 * 3600;
+        const uint64_t     _use     = _sec < _min_sec   ? kStartMaxAgeSecDefault
+                                      : _sec > _max_sec ? _max_sec
+                                                        : _sec;
+        return _use * 1'000'000'000ull;
+    }();
+    return _cached;
 }
 
 // Overflow depth at which the processor is clearly not keeping up. Not a cap:

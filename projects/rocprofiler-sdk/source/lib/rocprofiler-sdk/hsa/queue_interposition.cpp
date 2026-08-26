@@ -602,7 +602,7 @@ complete_signal_less_dispatch(kfd::signal_less_hub_t::proven&& proven)
             "KFD dispatch-log: no timing for dispatch (reason={}, gpu={} slot={} idx={})",
             kfd::finalize_reason_name(_detail.reason),
             proven.key.gpu_id,
-            proven.key.doorbell_off,
+            proven.key.doorbell_slot,
             proven.key.dispatch_idx_low32);
     }
 }

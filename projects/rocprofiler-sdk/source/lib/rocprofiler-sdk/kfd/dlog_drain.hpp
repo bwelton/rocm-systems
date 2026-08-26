@@ -139,7 +139,7 @@ struct copied_record
 struct ring_cursors
 {
     uint64_t rptr[kMaxRegions] = {};     // consumer read pos per region
-    bool     rptr_init         = false;  // sync rptr to wptr on first drain
+    bool     rptr_init         = false;  // zero rptr[] on first drain (both local and shared)
 
     // Overrun telemetry. Exclusive-end contract: the producer has LAPPED us only
     // once `w - rptr` EXCEEDS region_slots (== region_slots is merely exactly full).

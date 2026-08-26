@@ -328,7 +328,7 @@ public:
         auto out = std::vector<leaked>{};
         for(auto it = m_entries.begin(); it != m_entries.end();)
         {
-            if(it->first.gpu_id == gpu_id && it->first.doorbell_off == doorbell_slot)
+            if(it->first.gpu_id == gpu_id && it->first.doorbell_slot == doorbell_slot)
             {
                 out.emplace_back(leak_locked(it));
                 it = erase_entry_locked(it);
@@ -547,7 +547,7 @@ private:
     // admitted. Session mode gates eligibility, not registration.
     bool key_admissible_locked(const correlation_key& key) const
     {
-        if(m_quarantined.count({key.gpu_id, key.doorbell_off}) != 0) return false;
+        if(m_quarantined.count({key.gpu_id, key.doorbell_slot}) != 0) return false;
         auto [first, last] = m_entries.equal_range(key);
         for(auto it = first; it != last; ++it)
         {

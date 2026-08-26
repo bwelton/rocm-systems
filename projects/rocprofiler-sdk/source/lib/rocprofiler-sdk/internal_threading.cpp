@@ -51,6 +51,8 @@ namespace internal_threading
 // Constant-initialised so no lazy init hides behind the atfork child handler,
 // which must be async-signal-safe (one atomic RMW, no lock/alloc/join).
 std::atomic<uint64_t> g_fork_generation{0};
+static_assert(std::atomic<uint64_t>::is_always_lock_free,
+              "g_fork_generation must be lock-free for async-signal-safe atfork bump");
 
 bool
 fork_stale()

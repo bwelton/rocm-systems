@@ -29,6 +29,7 @@
 #include "lib/rocprofiler-sdk/kfd/env_parse.hpp"
 #include "lib/rocprofiler-sdk/kfd/kfd_correlation.hpp"
 #include "lib/rocprofiler-sdk/kfd/kfd_reader.hpp"
+#include "lib/rocprofiler-sdk/registration.hpp"
 
 #include <fmt/core.h>
 
@@ -461,6 +462,13 @@ signal_less_fence_completions()
 {
     if(g_child_stale.load(std::memory_order_acquire)) return;
     if(!signal_less_feature_enabled()) return;
+    // Finalization already ran: our atexit finalize()+destroy_static_objects() has
+    // nulled the queue-registry static_object, so a second F24 call (from another
+    // DSO's __cxa_finalize teardown) must not rlock it -> NULL deref. finalize() sets
+    // fini_status at its very end, so this no-ops that re-entry (and the provably
+    // redundant F23 call from invoke_client_finalizers, fini_status==-1) while the
+    // genuinely-live detach paths (fini_status==0) still fence.
+    if(registration::get_fini_status() != 0) return;
     // (a) no registration/publication is mid-flight.
     drain_signal_less_interceptor();
     // (b) the two-stage wait: every record present in the ring at this call has

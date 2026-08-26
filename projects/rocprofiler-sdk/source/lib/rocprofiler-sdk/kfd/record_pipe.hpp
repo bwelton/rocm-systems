@@ -160,5 +160,16 @@ spill_overflow_to_pipe(record_pipe<Capacity>&    pipe,
     }
     return true;
 }
+
+// D2 gate predicate: closed-window GC may run only when nothing copied is still
+// invisible to the processor -- no reader-reserved-but-unpublished record AND an
+// empty pipe. Pure and header-exposed so a unit test can drive all four
+// combinations directly; the acquire load feeding `inflight` and its ordering
+// ahead of pipe.empty() live at the call site in kfd_reader.cpp.
+inline bool
+gc_gate_open(uint64_t inflight, bool pipe_empty)
+{
+    return inflight == 0 && pipe_empty;
+}
 }  // namespace kfd
 }  // namespace rocprofiler

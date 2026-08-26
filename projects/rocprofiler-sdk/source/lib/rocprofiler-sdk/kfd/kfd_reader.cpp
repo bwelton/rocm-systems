@@ -828,16 +828,6 @@ disable_reader_in_child()
     st.session_count.store(0, std::memory_order_relaxed);
 }
 
-// Closed-window GC may run only when nothing copied is still invisible to the
-// processor: no reader-reserved-but-unpublished record AND an empty pipe. Pure so
-// a unit test can drive all four combinations; the acquire load feeding `inflight`
-// and its ordering ahead of pipe.empty() live at the call site.
-inline bool
-gc_gate_open(uint64_t inflight, bool pipe_empty)
-{
-    return inflight == 0 && pipe_empty;
-}
-
 // Sole consumer of the pipe; owns all pairing state, so it needs no lock for it.
 void
 processor_loop()

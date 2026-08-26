@@ -65,11 +65,12 @@ void
 signal_less_fence_completions();
 
 // D5 contract (1): routine code-object unload sweep on the app thread inside
-// hipModuleUnload. Bounded-wait the code object's own kernels, neutralize the
-// pre-unload set, best-effort sweep the reader pipeline, then wait a counted set of
-// inline completions. Does NOT call the fail-closed fence and never disables the
-// feature. The CALLER runs the unload callbacks / metadata invalidation after this.
-// Must be called holding NO lock.
+// hipModuleUnload. Bounded-wait all process-wide dispatches registered before this
+// unload (the hub has no code-object back-pointer, so the frozen set is process-wide),
+// neutralize that pre-unload set, best-effort sweep the reader pipeline, then wait a
+// counted set of inline completions. Does NOT call the fail-closed fence and never
+// disables the feature. The CALLER runs the unload callbacks / metadata invalidation
+// after this. Must be called holding NO lock.
 void
 signal_less_code_object_unload_sweep();
 
@@ -85,6 +86,8 @@ enum class signal_less_counter
     finalizer_no_timing,   // COMPLETED_NO_TIMING: retired, no record
     register_refused,      // hub refused a batch eligibility had accepted; id retired here
     cap_evicted,           // closed-window entry evicted under the per-GPU hub cap (D9)
+    unload_neutralized,    // pre-unload pending dispatch neutralized by the routine sweep (D5)
+    unload_quiesce_timeout,  // routine unload reader-quiesce step timed out (D5)
     kCount
 };
 

@@ -175,6 +175,8 @@ signal_less_counter_name(signal_less_counter which)
         case signal_less_counter::finalizer_no_timing: return "no-timing";
         case signal_less_counter::register_refused: return "register-refused";
         case signal_less_counter::cap_evicted: return "cap-evicted";
+        case signal_less_counter::unload_neutralized: return "unload-neutralized";
+        case signal_less_counter::unload_quiesce_timeout: return "unload-quiesce-timeout";
         case signal_less_counter::kCount: break;
     }
     return "?";
@@ -520,7 +522,9 @@ signal_less_code_object_unload_sweep()
         // this are untouched, so a busy multi-queue process still emits their records.
         const uint64_t _S = signal_less_hub().current_seq();
 
-        // Step 1: bounded wait for THIS code object's own pre-unload kernels.
+        // Step 1: bounded wait for all process-wide dispatches registered before this
+        // unload (seq < S). The hub carries no code-object back-pointer, so the frozen
+        // set is process-wide, not only this code object's.
         const uint64_t _deadline = kfd::steady_now_ns() + co_unload_wait_budget_ns();
         while(signal_less_hub().pending_count_below(_S) != 0)
         {
@@ -534,11 +538,16 @@ signal_less_code_object_unload_sweep()
         if(_loss.second.dispatches > 0)
         {
             note_signal_less_losses();
-            ROCP_WARNING << fmt::format(
-                "KFD dispatch-log: code-object unload neutralized {} still-pending dispatch(es) "
-                "across {} correlation id(s); they emit no record.",
-                _loss.second.dispatches,
-                _loss.second.correlation_ids);
+            note_signal_less(signal_less_counter::unload_neutralized, _loss.second.dispatches);
+            // Rate-limited: repeated hipModuleUnload must not flood the log; the
+            // cumulative count is in the census (unload-neutralized).
+            static auto _warned = std::atomic<int>{0};
+            if(_warned.fetch_add(1, std::memory_order_relaxed) < 10)
+                ROCP_WARNING << fmt::format(
+                    "KFD dispatch-log: code-object unload neutralized {} still-pending dispatch(es) "
+                    "across {} correlation id(s); they emit no record.",
+                    _loss.second.dispatches,
+                    _loss.second.correlation_ids);
         }
 
         // Step 3: ONE best-effort quiesce to sweep provens already in the reader
@@ -546,8 +555,14 @@ signal_less_code_object_unload_sweep()
         // terminal fence's job, not routine unload). Snapshot C then T AFTER it
         // returns, in that order: C-first can only over-state the deficit (safe).
         if(!wait_for_reader_quiesce(quiesce_budget_ns()))
-            ROCP_WARNING << "KFD dispatch-log: code-object unload reader quiesce timed out; "
-                            "a pre-unload completion may run after this returns.";
+        {
+            note_signal_less(signal_less_counter::unload_quiesce_timeout);
+            // Rate-limited: the cumulative count is in the census (unload-quiesce-timeout).
+            static auto _warned = std::atomic<int>{0};
+            if(_warned.fetch_add(1, std::memory_order_relaxed) < 10)
+                ROCP_WARNING << "KFD dispatch-log: code-object unload reader quiesce timed out; "
+                                "a pre-unload completion may run after this returns.";
+        }
         const uint64_t _C = inline_sl_tasks_completed();
         const uint64_t _T = inline_sl_tasks_submitted();
 

@@ -500,11 +500,20 @@ QueueController::destroy_queue(hsa_queue_t* id)
     // at any instant, so no lock cycle exists. Never blocks on the reader.
     if(kfd::signal_less_feature_enabled() && !kfd::signal_less_child_stale())
     {
+        // F1: hold drain_mu across the whole close/drain/close-window sequence, so
+        // finalization's concurrent drain either wins the mutex (and blocks us before
+        // the runtime queue is freed) or observes rdid_valid==false and skips. The
+        // state shared_ptr keeps QueueState (and drain_mu) alive across the erase.
+        auto _state = queue_interposition::lookup_queue_state(id, /*create_if_missing=*/false);
+        auto _drain_lk =
+            _state ? std::unique_lock<std::mutex>{_state->drain_mu} : std::unique_lock<std::mutex>{};
+
         // Step 0: latch admission AND snapshot next_submit_pos in ONE gate_lock
         // section. The latch precedes the snapshot; both are ordered
         // against every publishing critical section by that lock, so no separate
         // fence is needed and every already-registered packet is <= P.
-        const uint64_t _P = queue_interposition::close_admission_and_snapshot(id);
+        const uint64_t _P =
+            _state ? queue_interposition::close_admission_and_snapshot_locked(*_state) : 0;
 
         // Step 0b: derive (gpu, slot) BEFORE step 6 destroys the mapping; skip the
         // window work entirely when this queue never resolved a slot.
@@ -517,7 +526,9 @@ QueueController::destroy_queue(hsa_queue_t* id)
             // unanchored t_close could misattribute. Bounded by the
             // per-close budget; the aggregate pool is deleted.
             const uint64_t _deadline = kfd::steady_now_ns() + kfd::close_drain_budget_ns();
-            const bool     _drained = queue_interposition::wait_queue_hw_drained(id, _P, _deadline);
+            const bool     _drained =
+                _state ? queue_interposition::wait_queue_hw_drained_locked(*_state, _P, _deadline)
+                       : true;
             // Step 3: read t_close AFTER the drain, before any lock, from this
             // queue's agent.
             const uint64_t _tick =
@@ -532,6 +543,16 @@ QueueController::destroy_queue(hsa_queue_t* id)
 
         // Step 6: drop ownership so a surviving co-owner becomes injective again.
         kfd::remove_live_queue(_queue_token);
+
+        // Last action under drain_mu: invalidate the interlock BEFORE releasing it,
+        // so finalization can never load a real_rdid the runtime is about to free.
+        if(_state)
+        {
+            _state->rdid_valid = false;
+            _state->real_rdid  = nullptr;
+        }
+        // Release drain_mu here (end of the `if` scope) -- BEFORE destroy_queue_state/
+        // sync/erase, i.e. before anything can free amd_queue_t.
     }
 
     queue_interposition::destroy_queue_state(id);

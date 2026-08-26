@@ -1415,6 +1415,15 @@ kfd_reader_state_constructed()
 }
 
 bool
+reader_unavailable()
+{
+    // Non-constructing: an unconstructed reader was never armed, so it is not
+    // "unavailable" in the sense N1 cares about (nothing to quiesce).
+    auto* _st = common::static_object<reader_state>::get();
+    return _st != nullptr && _st->reader_unavailable.load(std::memory_order_acquire);
+}
+
+bool
 wait_for_reader_quiesce(uint64_t timeout_ns)
 {
     auto& st = state();

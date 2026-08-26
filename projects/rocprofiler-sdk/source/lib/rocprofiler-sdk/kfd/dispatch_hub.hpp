@@ -94,8 +94,11 @@ struct loss_stats
 inline size_t
 hub_max_pending_per_gpu()
 {
-    static const size_t _v = parse_env_size_in_range(
-        "ROCPROFILER_KFD_DISPATCH_LOG_MAX_PENDING_PER_GPU", 1, 4'194'304, 65'536);
+    static const size_t _v = []() -> size_t {
+        constexpr long _dflt = 65'536;
+        auto _v = env_long_in_range("ROCPROFILER_KFD_DISPATCH_LOG_MAX_PENDING_PER_GPU", 1, 4'194'304);
+        return static_cast<size_t>(_v.value_or(_dflt));
+    }();
     return _v;
 }
 

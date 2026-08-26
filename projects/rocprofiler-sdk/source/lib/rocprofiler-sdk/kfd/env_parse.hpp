@@ -26,41 +26,46 @@
 #include "lib/common/logging.hpp"
 
 #include <cerrno>
-#include <cstddef>
 #include <cstdlib>
+#include <optional>
 #include <string>
+#include <string_view>
 
-// D8's shared env-parse contract: reject-and-default, never clamp. First
-// consumer is D9's hub cap; D5/D8 reuse it. A value that is unset takes the
-// default silently; a value that is SET but negative, zero, has trailing junk,
-// exceeds `long`, or falls outside [lo, hi] is rejected with a one-time warning
-// and the default used. Nothing is clamped: a typo must not silently become a
-// boundary value the caller would then treat as intentional.
+// Shared env-parse contract for every dispatch-log knob (D8's quiesce, D5's two
+// budgets, D9's cap). common::get_env<int> cannot implement reject-and-warn --
+// std::stol silently accepts trailing junk and a narrowing cast hides overflow --
+// so accessors build on common::get_env_optional plus this helper instead.
+//
+// Policy, identical everywhere: reject-and-default, NEVER clamp. A value that is
+// SET but malformed or out of range yields nullopt (the caller substitutes its
+// default) and emits exactly one warning naming the variable and the value.
 
 namespace rocprofiler
 {
 namespace kfd
 {
-inline size_t
-parse_env_size_in_range(const char* name, size_t lo, size_t hi, size_t dflt)
+// nullopt = unset OR rejected. long is the parse type, so representability is
+// decided by strtol + ERANGE and the explicit [lo, hi] range, never a cast.
+inline std::optional<long>
+env_long_in_range(std::string_view name, long lo, long hi)
 {
     auto _raw = common::get_env_optional(name);
-    if(!_raw || _raw->empty()) return dflt;
+    if(!_raw) return std::nullopt;  // unset: caller's default, no warning
 
-    errno       = 0;
-    char* _end  = nullptr;
-    long  _val  = std::strtol(_raw->c_str(), &_end, 10);
-    // Reject trailing junk, over-long, and any non-positive value in one branch.
-    const bool _bad = (errno != 0) || (_end == _raw->c_str()) || (*_end != '\0') || (_val <= 0) ||
-                      (static_cast<size_t>(_val) < lo) || (static_cast<size_t>(_val) > hi);
-    if(_bad)
+    const std::string& _s   = *_raw;
+    errno                    = 0;
+    char*      _end          = nullptr;
+    const long _val          = std::strtol(_s.c_str(), &_end, 10);
+    const bool _no_digit     = (_end == _s.c_str());
+    const bool _trailing     = (*_end != '\0');  // any trailing char, incl whitespace
+    const bool _range        = (errno == ERANGE) || (_val < lo) || (_val > hi);
+    if(_no_digit || _trailing || _range)
     {
-        ROCP_WARNING << "KFD dispatch-log: " << name << "='" << *_raw
-                     << "' is not an integer in [" << lo << ", " << hi << "]; using default "
-                     << dflt;
-        return dflt;
+        ROCP_WARNING << "KFD dispatch-log: " << name << "='" << _s << "' is not an integer in ["
+                     << lo << ", " << hi << "]; using default";
+        return std::nullopt;
     }
-    return static_cast<size_t>(_val);
+    return _val;
 }
 }  // namespace kfd
 }  // namespace rocprofiler

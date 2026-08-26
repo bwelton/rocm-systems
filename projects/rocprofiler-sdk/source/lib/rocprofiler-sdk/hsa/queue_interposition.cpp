@@ -1141,23 +1141,24 @@ write_interceptor(Queue*                                queue,
 }
 }  // namespace
 
+// Precondition (F1): caller holds state.drain_mu. gate_lock still orders the
+// admission_closed store against the publishing critical sections.
 uint64_t
-close_admission_and_snapshot(const hsa_queue_t* queue)
+close_admission_and_snapshot_locked(QueueState& state)
 {
-    auto state = lookup_queue_state(queue, /*create_if_missing=*/false);
-    if(!state) return 0;
-    auto lk                 = std::lock_guard<std::mutex>{state->gate_lock};
-    state->admission_closed = true;  // SW-2: no later batch can register
-    return state->next_submit_pos;   // snapshot, ordered by this same lock
+    auto lk                = std::lock_guard<std::mutex>{state.gate_lock};
+    state.admission_closed = true;   // SW-2: no later batch can register
+    return state.next_submit_pos;    // snapshot, ordered by this same lock
 }
 
+// Precondition (F1): caller holds state.drain_mu, so real_rdid (which points into
+// the runtime's amd_queue_t) cannot be freed by a concurrent destroy under the load.
 bool
-wait_queue_hw_drained(const hsa_queue_t* queue, uint64_t submit_pos, uint64_t deadline_ns)
+wait_queue_hw_drained_locked(QueueState& state, uint64_t submit_pos, uint64_t deadline_ns)
 {
-    auto state = lookup_queue_state(queue, /*create_if_missing=*/false);
-    if(!state || !state->real_rdid) return true;
+    if(!state.real_rdid) return true;
 
-    while(!hw_queue_drained(__atomic_load_n(state->real_rdid, __ATOMIC_ACQUIRE), submit_pos))
+    while(!hw_queue_drained(__atomic_load_n(state.real_rdid, __ATOMIC_ACQUIRE), submit_pos))
     {
         if(kfd::steady_now_ns() >= deadline_ns) return false;
         std::this_thread::sleep_for(std::chrono::microseconds{200});
@@ -1180,6 +1181,29 @@ fence_all_queue_gates()
     for(const auto& _state : _states)
     {
         auto lk = std::lock_guard<std::mutex>{_state->gate_lock};
+    }
+}
+
+void
+drain_all_queues_hw(uint64_t deadline_ns)
+{
+    // F1 teardown drain, race-free against concurrent hsa_queue_destroy. Snapshot
+    // the states under the registry lock, release it, then per state take drain_mu
+    // and skip any queue destroy already invalidated (rdid_valid==false) -- that
+    // queue ran its own drain. Lock order: registry lock -> (released) -> drain_mu.
+    auto _states = std::vector<queue_state_ptr_t>{};
+    get_queue_registry().rlock([&_states](const auto& map) {
+        _states.reserve(map.size());
+        for(const auto& itr : map)
+            if(itr.second) _states.emplace_back(itr.second);
+    });
+
+    for(const auto& _state : _states)
+    {
+        auto _lk = std::unique_lock<std::mutex>{_state->drain_mu};
+        if(!_state->rdid_valid) continue;  // destroyed under the same lock; skip
+        const uint64_t _P = close_admission_and_snapshot_locked(*_state);
+        wait_queue_hw_drained_locked(*_state, _P, deadline_ns);
     }
 }
 
@@ -1367,6 +1391,10 @@ create_queue_state(const hsa_queue_t* queue, bool overwrite)
     state->virtual_wptr.store(current_wdid, std::memory_order_relaxed);
     state->next_scan_pos   = current_wdid;
     state->next_submit_pos = current_wdid;
+    // Close the interlock's init end: set AFTER real_rdid, BEFORE publication, so no
+    // observer reaches a state with rdid_valid true but real_rdid null. The wlock
+    // release below orders this plain-bool write for every reader.
+    state->rdid_valid = true;
 
     return get_queue_registry().wlock([&](auto& map) {
         map[queue] = state;
@@ -1671,6 +1699,12 @@ void
 drain_signal_less_interceptor()
 {
     hsa::queue_interposition::fence_all_queue_gates();
+}
+
+void
+drain_signal_less_queues_hw(uint64_t deadline_ns)
+{
+    hsa::queue_interposition::drain_all_queues_hw(deadline_ns);
 }
 
 void

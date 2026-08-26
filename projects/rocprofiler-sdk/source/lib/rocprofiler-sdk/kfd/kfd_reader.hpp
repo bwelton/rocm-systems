@@ -60,6 +60,12 @@ stop_kfd_reader();
 bool
 kfd_reader_state_constructed();
 
+// True when the reader can never serve a session (dead/stopping), as opposed to a
+// single GPU failing to arm. N1's fence short-circuits to abandon on this: a
+// reader that is gone will not quiesce within the budget. Non-constructing.
+bool
+reader_unavailable();
+
 // Ensure a dispatch-log session exists for the given gpu_id. Returns true only
 // when a live session belongs to THIS gpu_id; callers must otherwise leave the
 // correlation key invalid and fall back to HSA.

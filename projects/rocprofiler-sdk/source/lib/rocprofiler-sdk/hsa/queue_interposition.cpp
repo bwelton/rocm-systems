@@ -838,13 +838,58 @@ write_interceptor(Queue*                                queue,
         // packets in a batch share one queue, hence one owner_window.
         auto            _signal_less_keys   = std::vector<std::optional<kfd::correlation_key>>{};
         kfd::window_ptr _signal_less_window = {};
-        const bool      _signal_less_batch  = signal_less_batch_eligible(queue,
-                                                                   _packets,
-                                                                   _num_packets,
-                                                                   _base_pkt_index,
-                                                                   &_signal_less_keys,
-                                                                   &_signal_less_window);
+        // Non-const: D7 clears it on the register_batch refusal path so the post-loop
+        // signal-path block runs and builds the async waiter for the fallback.
+        bool            _signal_less_batch  = signal_less_batch_eligible(queue,
+                                                                  _packets,
+                                                                  _num_packets,
+                                                                  _base_pkt_index,
+                                                                  &_signal_less_keys,
+                                                                  &_signal_less_window);
         auto            _signal_less_regs   = std::vector<kfd::signal_less_hub_t::registration>{};
+
+        // Parallel to _info_session.packet_data: for each dispatch packet, the index
+        // in transformed_packets of its SUBMITTED packet plus whether it is the ext
+        // form. transformed_packets also holds pass-through and barrier/interrupt
+        // packets, so packet_data[k] != transformed_packets[k]; the D7 fallback needs
+        // both to write the replayed signal into the right submitted packet field.
+        struct dispatch_pkt_ref
+        {
+            size_t transformed_index = 0;
+            bool   is_ext            = false;
+        };
+        auto            _dispatch_pkt_index = std::vector<dispatch_pkt_ref>{};
+
+        auto create_signal = [](auto* signal) -> common::container::pool_object<signal_t>* {
+            if(auto* pool = get_signal_pool(); pool && signal->handle == 0)
+            {
+                auto& _signal = pool->acquire(construct_hsa_signal, 0, 0, nullptr, 0);
+                ROCP_FATAL_IF(!_signal.in_use()) << "Acquired signal from pool that is not in use";
+                ROCP_FATAL_IF(_signal.get().value == null_signal)
+                    << "Acquired signal from pool that has invalid handle";
+                *CHECK_NOTNULL(signal) = _signal.get().value;
+                return &_signal;
+            }
+            return nullptr;
+        };
+
+        // The three signal-path steps, factored so the normal !_signal_less_batch
+        // branch and the D7 refusal fallback cannot drift: borrow a pooled signal if
+        // the app supplied none, bump its value by 1, and record it on the packet.
+        // Returns the completion signal written into pd.kernel_packet.
+        auto apply_signal_path = [&create_signal](packet_data_t& pd, bool is_ext) -> hsa_signal_t {
+            (void) is_ext;
+#if HSA_AMD_EXT_API_TABLE_STEP_VERSION >= 0x0D
+            auto& _cs = is_ext ? pd.kernel_packet.ext_kernel_dispatch.completion_signal
+                               : pd.kernel_packet.kernel_dispatch.completion_signal;
+#else
+            auto& _cs = pd.kernel_packet.kernel_dispatch.completion_signal;
+#endif
+            if(_cs == null_signal) pd.pooled_signal = create_signal(&_cs);
+            get_core_table()->hsa_signal_add_scacq_screl_fn(_cs, 1);
+            pd.completion_signal = _cs;
+            return _cs;
+        };
 
         // Searching across all the packets given during this write
         for(size_t i = 0; i < _num_packets; ++i)
@@ -932,48 +977,17 @@ write_interceptor(Queue*                                queue,
             };
 
             const auto     pkt_info = extract_packet_info(_packets[i], is_ext_kernel_dispatch);
-            const auto     original_completion_signal = pkt_info.completion_signal;
             const uint64_t kernel_id = code_object::get_kernel_id(pkt_info.kernel_object);
-            const auto     existing_completion_signal = (original_completion_signal != null_signal);
 
             // Copy kernel pkt, copy is to allow for signal to be modified
             _packet_data.kernel_packet = _packets[i];
             // create a reference for short hand access
             auto& kernel_packet = _packet_data.kernel_packet;
 
-#if HSA_AMD_EXT_API_TABLE_STEP_VERSION >= 0x0D
-            auto& completion_signal =
-                is_ext_kernel_dispatch
-                    ? _packet_data.kernel_packet.ext_kernel_dispatch.completion_signal
-                    : _packet_data.kernel_packet.kernel_dispatch.completion_signal;
-#else
-            auto& completion_signal = _packet_data.kernel_packet.kernel_dispatch.completion_signal;
-#endif
-
-            auto create_signal = [](auto* signal) -> common::container::pool_object<signal_t>* {
-                if(auto* pool = get_signal_pool(); pool && signal->handle == 0)
-                {
-                    auto& _signal = pool->acquire(construct_hsa_signal, 0, 0, nullptr, 0);
-                    ROCP_FATAL_IF(!_signal.in_use())
-                        << "Acquired signal from pool that is not in use";
-                    ROCP_FATAL_IF(_signal.get().value == null_signal)
-                        << "Acquired signal from pool that has invalid handle";
-                    *CHECK_NOTNULL(signal) = _signal.get().value;
-                    return &_signal;
-                }
-                return nullptr;
-            };
-
             if(!_signal_less_batch)
             {
-                // No barrier packet: borrow a pooled signal if needed, then bump value by 1.
-                if(!existing_completion_signal)
-                    _packet_data.pooled_signal = create_signal(&completion_signal);
-
-                get_core_table()->hsa_signal_add_scacq_screl_fn(completion_signal, 1);
-
-                // set the completion signal to the kernel packet
-                _packet_data.completion_signal = completion_signal;
+                // No barrier packet: borrow a pooled signal if needed, bump by 1, record it.
+                apply_signal_path(_packet_data, is_ext_kernel_dispatch);
             }
 
             // computes the "size" based on the offset of reserved_padding field
@@ -1044,7 +1058,10 @@ write_interceptor(Queue*                                queue,
             // along with an ID of the client we got the packet from (this will be returned via
             // completed_cb_t)
 
-            // emplace the kernel packet
+            // emplace the kernel packet; record its submitted index (and ext-ness) so
+            // the D7 fallback can write a replayed signal into the right submitted slot.
+            _dispatch_pkt_index.push_back(
+                dispatch_pkt_ref{transformed_packets.size(), is_ext_kernel_dispatch});
             transformed_packets.emplace_back(kernel_packet);
 
             ROCP_FATAL_IF(!is_kernel_dispatch && !is_ext_kernel_dispatch)
@@ -1076,20 +1093,35 @@ write_interceptor(Queue*                                queue,
         if(_signal_less_batch &&
            !kfd::signal_less_hub().register_batch(std::move(_signal_less_regs), _evicted))
         {
-            // Reachable on a slot quarantined between eligibility and here, or when the
-            // per-GPU cap is exceeded with no eligible victim (D9): the batch falls back
-            // to the signal path via D7 (batch 4). The packets already skipped their
-            // signals, so nothing else will retire these ids.
+            // D7: reachable on a slot quarantined between eligibility and here, or the
+            // per-GPU cap exceeded with no eligible victim (D9). The batch skipped its
+            // signal instrumentation, so replay exactly the !_signal_less_batch signal
+            // path per dispatch and fall through to the normal signal-path completion.
+            // No id retirement here: register_batch did not consume _signal_less_regs on
+            // refusal, its payload correlation_id* is non-owning, and the signal path's
+            // completion handler performs the matching releases -- retiring here would
+            // double-release. Telemetry only.
             kfd::note_signal_less(kfd::signal_less_counter::register_refused, _signal_less_count);
-            for(auto& _reg : _signal_less_regs)
+            for(size_t k = 0; k < _info_session.packet_data.size(); ++k)
             {
-                auto* _corr_id = _reg.payload.correlation_id;
-                if(_corr_id == nullptr) continue;
-                _corr_id->sub_kern_count();
-                _corr_id->sub_ref_count();
+                auto&      _pd  = _info_session.packet_data[k];
+                const auto _sig = apply_signal_path(_pd, _dispatch_pkt_index[k].is_ext);
+                // Mirror the replayed signal into the SUBMITTED packet, whose index in
+                // transformed_packets differs from k (pass-through/barrier packets).
+                auto& _tp = transformed_packets[_dispatch_pkt_index[k].transformed_index];
+#if HSA_AMD_EXT_API_TABLE_STEP_VERSION >= 0x0D
+                if(_dispatch_pkt_index[k].is_ext)
+                    _tp.ext_kernel_dispatch.completion_signal = _sig;
+                else
+                    _tp.kernel_dispatch.completion_signal = _sig;
+#else
+                _tp.kernel_dispatch.completion_signal = _sig;
+#endif
             }
-            ROCP_WARNING << "KFD dispatch-log: signal-less batch registration refused; these "
-                            "dispatches will not be timed";
+            // Clear BEFORE the post-loop block so it builds the async waiter unchanged.
+            _signal_less_batch = false;
+            ROCP_WARNING << "KFD dispatch-log: signal-less batch registration refused; falling "
+                            "back to the signal path for these dispatches";
         }
         else if(_signal_less_batch)
         {

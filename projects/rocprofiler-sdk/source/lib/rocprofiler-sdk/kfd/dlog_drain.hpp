@@ -247,7 +247,10 @@ copy_pipes(const uint8_t*           records_base,
            // NOLINTNEXTLINE(readability-non-const-parameter)
            volatile uint64_t* rptr_arr,
            ring_cursors&      cursors,
-           OutT&              out)
+           OutT&              out,
+           // Reserved per region before the first memcpy so a record is counted
+           // from the instant it leaves the ring into `out`. nullptr in tests.
+           std::atomic<uint64_t>* inflight = nullptr)
 {
     if(num_regions == 0 || num_regions > kMaxRegions) return 0;
 
@@ -295,6 +298,12 @@ copy_pipes(const uint8_t*           records_base,
         // (NOT w - slots + 1, which skipped one valid record).
         cursors.note_overrun(w - scan, region_slots);
         if(w - scan > region_slots) scan = w - region_slots;
+
+        // Reserve BEFORE the first memcpy: from that instant these records live in
+        // `out` and will be processed while the pipe still reads empty. `w - scan`
+        // is exact here (post-clamp) and is exactly what the batch's publish
+        // fetch_sub removes. Release pairs with the GC gate's acquire load.
+        if(inflight != nullptr) inflight->fetch_add(w - scan, std::memory_order_release);
 
         // Every copied record starts loss_free = true; the region-wide
         // verdict is gone. The untrusted back-patch below is per-record.

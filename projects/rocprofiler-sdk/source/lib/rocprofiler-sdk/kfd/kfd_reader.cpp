@@ -238,6 +238,13 @@ struct reader_state
     // `stop` only asks it to wind down; the reader still publishes a final batch
     // afterwards, so the processor must key its exit off this instead.
     std::atomic<bool> reader_done = {false};
+    // Records copied out of the ring but not yet visible in the pipe: reserved
+    // per region inside copy_pipes() before the first memcpy, discharged per batch
+    // at publish(). The processor's closed-window GC reads this (acquire) before
+    // pipe.empty() so it never expires a window whose EOP is already in the
+    // reader's hand but not yet published. Reader is the sole writer. Covers only
+    // COPIED EOPs (F4); EOPs still in the ring remain the accepted R10 residual.
+    std::atomic<uint64_t> reader_copied_unpublished = {0};
     // Read by nudge_reader() (from wait_for_reader_quiesce, ~500 Hz) while
     // stop_reader() writes them; atomic so those overlap without a data race and a
     // nudge never writes into a recycled fd.
@@ -529,18 +536,28 @@ copy_records(reader_state& st)
                                         wptr_arr,
                                         rptr_arr,
                                         _s.cursors,
-                                        _batch->records);
+                                        _batch->records,
+                                        &st.reader_copied_unpublished);
 
         if(_direct)
         {
             // Release-store inside publish() orders the copy above before the
-            // processor can observe the batch.
-            if(_copied > 0) st.pipe.publish();
+            // processor can observe the batch. Discharge the reservation this
+            // batch made (_copied == _batch->records.size() on the direct path)
+            // right after publish, so a copied EOP is counted continuously from
+            // copy_pipes' reserve until the processor can see it.
+            if(_copied > 0)
+            {
+                st.pipe.publish();
+                st.reader_copied_unpublished.fetch_sub(_copied, std::memory_order_release);
+            }
         }
         else
         {
             if(_copied == 0) _s.overflow.pop_back();
-            spill_overflow_to_pipe(st.pipe, _s.overflow);
+            // Records parked in overflow stay reserved until their spill publishes
+            // them, so window (1) is covered by the same counter.
+            spill_overflow_to_pipe(st.pipe, _s.overflow, &st.reader_copied_unpublished);
             note_overflow_depth(st, _s);
         }
         _total += _copied;
@@ -797,6 +814,16 @@ disable_reader_in_child()
     st.session_count.store(0, std::memory_order_relaxed);
 }
 
+// Closed-window GC may run only when nothing copied is still invisible to the
+// processor: no reader-reserved-but-unpublished record AND an empty pipe. Pure so
+// a unit test can drive all four combinations; the acquire load feeding `inflight`
+// and its ordering ahead of pipe.empty() live at the call site.
+inline bool
+gc_gate_open(uint64_t inflight, bool pipe_empty)
+{
+    return inflight == 0 && pipe_empty;
+}
+
 // Sole consumer of the pipe; owns all pairing state, so it needs no lock for it.
 void
 processor_loop()
@@ -819,8 +846,16 @@ processor_loop()
         // (a continuous backlog) defers GC indefinitely, but a continuous backlog
         // means the processor is actively resolving windows, so nothing is leaking.
         // Leaked payloads are ledgered; dropping them here is off the lock.
+        // In-flight load FIRST, then pipe.empty(): reversing them is unsound. A
+        // zero read here (acquire) means every record the reader took out of the
+        // ring was published BEFORE this load, and the acquire pairs with the
+        // reader's release so the following pipe.empty() is guaranteed to see it.
+        // Covers only copied-but-unpublished EOPs (F4); an EOP still in the ring is
+        // the accepted R10 residual and is not gated here.
         const uint64_t _gc_now = common::timestamp_ns();
-        if(st.pipe.empty() && _gc_now - last_gc_ns >= kProcessorEvictIntervalNs)
+        if(gc_gate_open(st.reader_copied_unpublished.load(std::memory_order_acquire),
+                        st.pipe.empty()) &&
+           _gc_now - last_gc_ns >= kProcessorEvictIntervalNs)
         {
             last_gc_ns = _gc_now;
             auto _gc   = signal_less_hub().gc_closed_windows(steady_now_ns());
@@ -1202,7 +1237,9 @@ reader_loop()
             _pending = false;
             for(size_t i = 0; i < _n; ++i)
             {
-                if(spill_overflow_to_pipe(st.pipe, st.sessions[i].overflow)) continue;
+                if(spill_overflow_to_pipe(
+                       st.pipe, st.sessions[i].overflow, &st.reader_copied_unpublished))
+                    continue;
                 _pending = true;
             }
             if(_pending) std::this_thread::sleep_for(std::chrono::microseconds{200});
@@ -1304,6 +1341,10 @@ start_kfd_reader()
 
     st.stop.store(false, std::memory_order_release);
     st.reader_done.store(false, std::memory_order_release);
+    // Reset before any worker thread exists: teardown_session() drops a prior
+    // reader's unspilled overflow batches whose reservations never published, so a
+    // stale residual here would keep the GC gate closed for this whole instance.
+    st.reader_copied_unpublished.store(0, std::memory_order_release);
 
     // Force-construct the singletons the reader/processor hot paths touch here,
     // BEFORE the worker threads exist, so a first-use allocation cannot stall the

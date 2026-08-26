@@ -64,6 +64,15 @@ signal_less_teardown();
 void
 signal_less_fence_completions();
 
+// D5 contract (1): routine code-object unload sweep on the app thread inside
+// hipModuleUnload. Bounded-wait the code object's own kernels, neutralize the
+// pre-unload set, best-effort sweep the reader pipeline, then wait a counted set of
+// inline completions. Does NOT call the fail-closed fence and never disables the
+// feature. The CALLER runs the unload callbacks / metadata invalidation after this.
+// Must be called holding NO lock.
+void
+signal_less_code_object_unload_sweep();
+
 // Every stage of eligible-batch -> registered -> EOP proven -> handed off ->
 // finalized bumps a counter, so a break in the chain is visible without a
 // rebuild. Skipped entirely unless signal-less is active.

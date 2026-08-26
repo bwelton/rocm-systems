@@ -141,5 +141,14 @@ hand_off_proven(signal_less_hub_t::proven&& p);
 size_t
 flush_deferred_completions();
 
+// D5 inline signal-less task census (defined in queue_interposition.cpp). submitted
+// counts enqueued completions; completed counts finished task bodies. The unload
+// sweep snapshots completed then submitted and waits for completed to reach it.
+uint64_t
+inline_sl_tasks_submitted();
+
+uint64_t
+inline_sl_tasks_completed();
+
 }  // namespace kfd
 }  // namespace rocprofiler

@@ -205,10 +205,14 @@ public:
 
         for(auto it : victims)
         {
-            // D5 SEAM: a tombstone victim (batch 3) is erased here WITHOUT
-            // leak_locked/evicted_out/counter -- its id was already ledgered at
-            // neutralization. No tombstones exist yet, so every current victim
-            // takes the ordinary leak path.
+            // D5: a tombstone victim was already leaked+ledgered at neutralization,
+            // so erase it directly -- no leak_locked, nothing to evicted_out, not a
+            // cap eviction to count -- but it still freed the slot the cap measures.
+            if(it->second.tombstone)
+            {
+                erase_entry_locked(it);
+                continue;
+            }
             evicted_out.emplace_back(leak_locked(it));
             erase_entry_locked(it);
         }
@@ -283,6 +287,7 @@ public:
             const uint64_t t = *start_ticks_opt;
             for(auto it = first; it != last; ++it)
             {
+                if(it->second.tombstone) continue;  // D5: never a candidate
                 const auto& w = it->second.window;
                 if(w && w->t_open < t && t < w->t_close.load(std::memory_order_acquire))
                 {
@@ -294,11 +299,20 @@ public:
         }
 
         // Unknown START: sole candidate on a first_owner, non-superseded window.
-        if(std::next(first) != last) return std::nullopt;
-        const auto& w = first->second.window;
+        // Tombstones are not candidates and do not count toward "sole": a delayed EOP
+        // can neither prove one nor be counted as proving something else.
+        auto cand = last;
+        for(auto it = first; it != last; ++it)
+        {
+            if(it->second.tombstone) continue;
+            if(cand != last) return std::nullopt;  // more than one live candidate
+            cand = it;
+        }
+        if(cand == last) return std::nullopt;  // only tombstones
+        const auto& w = cand->second.window;
         if(!w || !w->first_owner) return std::nullopt;
         if(w->superseded.load(std::memory_order_acquire)) return std::nullopt;
-        return take(first);
+        return take(cand);
     }
 
     // --- loss side --------------------------------------------------------
@@ -344,6 +358,13 @@ public:
             if(w && w->t_close.load(std::memory_order_acquire) != kWindowOpen &&
                now_ns >= w->gc_deadline_ns)
             {
+                // D5: a tombstone was already leaked+ledgered when it was neutralized;
+                // erase it without re-ledgering or re-counting the loss.
+                if(it->second.tombstone)
+                {
+                    it = erase_entry_locked(it);
+                    continue;
+                }
                 ids.insert(it->second.correlation_id);
                 out.emplace_back(leak_locked(it));
                 it = erase_entry_locked(it);
@@ -368,6 +389,46 @@ public:
         auto lk = std::lock_guard<std::mutex>{m_mu};
         if(m_mode == session_mode::running) m_mode = session_mode::stopping;
         return leak_all_locked();
+    }
+
+    // D5 step 2: neutralize every PENDING entry with seq < S (the set frozen at the
+    // unload's step 0), leaving the hub RUNNING (unlike drain_for_teardown). A
+    // closed-window entry is erased; a still-open-window entry is leaked+ledgered but
+    // LEFT as a tombstone so key_admissible_locked() keeps refusing the raw key while
+    // the window is open (no replacement entry for a delayed EOP to misattribute to).
+    // Tombstones and already-leaked entries are skipped. Caller releases payloads and
+    // calls note_signal_less_losses() (INV-L1) off-lock.
+    std::pair<std::vector<leaked>, loss_stats> leak_below_seq(uint64_t seq)
+    {
+        if(m_abandoned.load(std::memory_order_acquire)) return {};
+
+        auto lk  = std::lock_guard<std::mutex>{m_mu};
+        auto out = std::vector<leaked>{};
+        auto ids = correlation_id_set{};
+        for(auto it = m_entries.begin(); it != m_entries.end();)
+        {
+            if(it->second.tombstone || it->second.seq >= seq)
+            {
+                ++it;
+                continue;
+            }
+            ids.insert(it->second.correlation_id);
+            out.emplace_back(leak_locked(it));  // payload released, id ledgered
+            const auto& w = it->second.window;
+            if(w && w->t_close.load(std::memory_order_acquire) == kWindowOpen)
+            {
+                it->second.tombstone = true;  // keep the admission guard, drop completion
+                ++it;
+            }
+            else
+            {
+                it = erase_entry_locked(it);
+            }
+        }
+        auto stats            = loss_stats{};
+        stats.dispatches      = out.size();
+        stats.correlation_ids = ids.size();
+        return {std::move(out), stats};
     }
 
     // --- queries ----------------------------------------------------------
@@ -401,8 +462,23 @@ public:
     size_t pending_count() const
     {
         if(m_abandoned.load(std::memory_order_acquire)) return 0;
-        auto lk = std::lock_guard<std::mutex>{m_mu};
-        return m_entries.size();
+        auto   lk = std::lock_guard<std::mutex>{m_mu};
+        size_t _n = 0;
+        for(const auto& e : m_entries)
+            if(!e.second.tombstone) ++_n;  // D5: tombstones can never complete
+        return _n;
+    }
+
+    // Live PENDING entries registered before seq S (tombstones excluded, so a later
+    // unload's step-1 wait never blocks on entries that can never complete). D5 step 1.
+    size_t pending_count_below(uint64_t seq) const
+    {
+        if(m_abandoned.load(std::memory_order_acquire)) return 0;
+        auto   lk = std::lock_guard<std::mutex>{m_mu};
+        size_t _n = 0;
+        for(const auto& e : m_entries)
+            if(!e.second.tombstone && e.second.seq < seq) ++_n;
+        return _n;
     }
 
     // Next insertion seq to be assigned. D5 step 0 snapshots this so {seq < S} is
@@ -443,8 +519,13 @@ private:
         window_ptr window         = {};
         PayloadT   payload        = {};
         // Monotonic insertion order, assigned under m_mu. Ages the cap's eviction
-        // selection (oldest-first) and is the seq D5 step 0 will consume.
+        // selection (oldest-first) and is the seq D5 step 0 consumes.
         uint64_t seq = 0;
+        // D5: an open-window entry neutralized by leak_below_seq(). Its payload is
+        // already released and its id already ledgered, so it can never complete;
+        // but it stays in m_entries to keep key_admissible_locked()'s open-window
+        // guard alive, so a delayed EOP has no replacement entry to misattribute to.
+        bool tombstone = false;
     };
 
     // A doorbell slot is only unique per GPU, so every slot-keyed container is

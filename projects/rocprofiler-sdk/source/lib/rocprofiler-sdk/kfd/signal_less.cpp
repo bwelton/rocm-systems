@@ -25,6 +25,7 @@
 #include "lib/common/environment.hpp"
 #include "lib/common/logging.hpp"
 #include "lib/common/static_object.hpp"
+#include "lib/rocprofiler-sdk/internal_threading.hpp"
 #include "lib/rocprofiler-sdk/kfd/env_parse.hpp"
 #include "lib/rocprofiler-sdk/kfd/kfd_correlation.hpp"
 #include "lib/rocprofiler-sdk/kfd/kfd_reader.hpp"
@@ -501,6 +502,64 @@ signal_less_fence_completions()
     // the gate stops further submissions but not already-queued ones.
     flush_deferred_completions();
     join_signal_less_tasks();
+}
+
+void
+signal_less_code_object_unload_sweep()
+{
+    if(g_child_stale.load(std::memory_order_acquire)) return;
+    if(!signal_less_feature_enabled()) return;
+
+    // Fork-stale bypass FIRST: a child inherits the parent's submitted>completed
+    // deficit but none of the inline workers to discharge it, so steps 1/3/4 would
+    // burn budgets or spin forever. Skip ONLY the sweep -- the caller still runs the
+    // unload callbacks (step 5). D4/D6: a child submits nothing and defers all.
+    if(!internal_threading::fork_stale())
+    {
+        // Step 0: freeze the at-risk set as {seq < S}. Dispatches registered after
+        // this are untouched, so a busy multi-queue process still emits their records.
+        const uint64_t _S = signal_less_hub().current_seq();
+
+        // Step 1: bounded wait for THIS code object's own pre-unload kernels.
+        const uint64_t _deadline = kfd::steady_now_ns() + co_unload_wait_budget_ns();
+        while(signal_less_hub().pending_count_below(_S) != 0)
+        {
+            if(kfd::steady_now_ns() >= _deadline) break;
+            std::this_thread::sleep_for(std::chrono::microseconds{200});
+        }
+
+        // Step 2: neutralize whatever is still pending in the frozen set. Hub stays
+        // running. INV-L1: latch losses before finalize can observe the ledgered ids.
+        auto _loss = signal_less_hub().leak_below_seq(_S);
+        if(_loss.second.dispatches > 0)
+        {
+            note_signal_less_losses();
+            ROCP_WARNING << fmt::format(
+                "KFD dispatch-log: code-object unload neutralized {} still-pending dispatch(es) "
+                "across {} correlation id(s); they emit no record.",
+                _loss.second.dispatches,
+                _loss.second.correlation_ids);
+        }
+
+        // Step 3: ONE best-effort quiesce to sweep provens already in the reader
+        // pipeline. Warn+proceed on timeout -- NO abandon/disable/drain (that is the
+        // terminal fence's job, not routine unload). Snapshot C then T AFTER it
+        // returns, in that order: C-first can only over-state the deficit (safe).
+        if(!wait_for_reader_quiesce(quiesce_budget_ns()))
+            ROCP_WARNING << "KFD dispatch-log: code-object unload reader quiesce timed out; "
+                            "a pre-unload completion may run after this returns.";
+        const uint64_t _C = inline_sl_tasks_completed();
+        const uint64_t _T = inline_sl_tasks_submitted();
+
+        // Step 4: finalize deferred provens in place, then wait for the T counted
+        // inline completions. A counting fence, not a set fence (residual 3): the
+        // outstanding bound is saturating_sub(T, C) + 1 (one submitter thread).
+        flush_deferred_completions();
+        while(inline_sl_tasks_completed() < _T)
+            std::this_thread::sleep_for(std::chrono::microseconds{200});
+        (void) _C;  // C is the snapshot for the residual-3 bound, surfaced by tests
+    }
+    // Step 5: the caller runs the unload callbacks / invalidates metadata next.
 }
 }  // namespace kfd
 }  // namespace rocprofiler

@@ -102,6 +102,19 @@ hub_max_pending_per_gpu()
     return _v;
 }
 
+// Exact per-GPU cap shortfall: how many entries must be evicted for `batch` new
+// entries to fit under `cap` given `live` already present, or 0 if none. All
+// three are size_t; the checked branches never form `live + batch` (overflows) or
+// subtract into a wrap on a healthy GPU (the underflow the review flagged). Pure
+// and header-exposed so the D9 arithmetic is a deterministic unit seam.
+inline size_t
+hub_cap_need(size_t live, size_t batch, size_t cap)
+{
+    if(live > cap) return (live - cap) + batch;   // live-cap guarded by live>cap
+    if(batch > cap - live) return batch - (cap - live);  // cap-live safe: live <= cap
+    return 0;                                      // fits: no shortfall
+}
+
 template <typename PayloadT>
 class DispatchHub
 {
@@ -191,13 +204,8 @@ public:
         for(const auto& [gpu, bcount] : batch_by_gpu)
         {
             const size_t live = pending_count_for_gpu_locked(gpu);
-            size_t       need = 0;
-            if(live > cap)
-                need = (live - cap) + bcount;             // live-cap guarded by live>cap
-            else if(bcount > cap - live)                  // cap-live safe: live <= cap
-                need = bcount - (cap - live);
-            else
-                continue;                                 // no shortfall for this GPU
+            const size_t need = hub_cap_need(live, bcount, cap);
+            if(need == 0) continue;  // fits: no shortfall for this GPU
 
             if(!collect_cap_victims_locked(gpu, need, now_ns, victims))
                 return false;  // insufficient eligible victims -> refuse, map unmutated

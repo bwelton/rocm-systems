@@ -160,7 +160,14 @@ lookup_queue_state(const hsa_queue_t* queue, bool create_if_missing)
     // if create_if_missing is true, create a new state. this is for dynamic discovery of queues.
     if(!_state && create_if_missing)
     {
-        return create_queue_state(queue, true);
+        auto _created = create_queue_state(queue, true);
+        // F29: a queue discovered dynamically (never seen at hsa_queue_create) was
+        // never windowed, so first_owner can no longer be trusted anywhere -- the
+        // documented "owner we never windowed" invariant. Disable signal-less
+        // process-wide. Called with no hub/registry lock held (create returned).
+        if(_created && kfd::signal_less_feature_enabled() && !kfd::signal_less_child_stale())
+            kfd::signal_less_disable_permanently();
+        return _created;
     }
 
     return _state;

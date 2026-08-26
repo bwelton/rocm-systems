@@ -440,8 +440,14 @@ QueueController::add_queue(hsa_queue_t*           id,
     // dispatches still owns its slot); the clock is read once, before the map lock.
     if(is_compute && kfd::signal_less_feature_enabled() && !kfd::signal_less_child_stale())
     {
-        if(const auto* _q = get_queue(*id))
+        if(const auto* _q = get_queue(*id); _q &&
+           kfd::gpu_supports_dispatch_log(
+               static_cast<uint32_t>(_q->get_agent().get_rocp_agent()->gpu_id)))
         {
+            // T-CLK: gate all window/registry bookkeeping on this GPU's dispatch-log
+            // capability FIRST. A compute queue on an unsupported/attached GPU is not a
+            // dispatch-log participant, so it must not open windows, register ownership,
+            // or trip signal_less_disable_permanently() process-wide.
             // Open the owner window on any dispatch_log_stream_format-capable compute
             // agent: the record tick and gpu_tick_now are the same free-running GPU
             // clock counter, so the capability probe already covers the clock domain.

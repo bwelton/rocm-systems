@@ -91,14 +91,6 @@ std::shared_mutex g_handler_gate;
 // without itself constructing the pool. Acquire-loaded by the exists-check.
 std::atomic<bool> g_async_handler_constructed{false};
 
-// D5: signal-less inline task census. `submitted` counts enqueued signal-less
-// completions (bumped after async() returns, on the refuse_during_fini path only);
-// `completed` counts task bodies that finished (a scope guard, first statement of
-// the body). D5 step 4 waits for completed >= a T snapshot. seq_cst is sufficient
-// -- these are counters read only after the unload sweep's own ordering.
-std::atomic<uint64_t> g_inline_sl_tasks_submitted{0};
-std::atomic<uint64_t> g_inline_sl_tasks_completed{0};
-
 // NOTE:
 //  - "installed" is for checking whether HSA functions have been passed
 //  - "active" is for controlling whether wrappers are intercepting or passing through
@@ -416,10 +408,6 @@ submit_inline_async(std::function<void()>&& task, bool refuse_during_fini)
     if(refuse_during_fini && registration::get_fini_status() != 0) return false;
     // 4. Constructs the pool on first real use (correct for signal-less work).
     get_async_signal_handler()->async(std::move(task));
-    // D5: count the signal-less submission AFTER async() returns (task enqueued) and
-    // only on the signal-less path. After-async ordering puts a failed enqueue in the
-    // safe direction: on throw nothing is counted, so step 4 never waits on a phantom.
-    if(refuse_during_fini) g_inline_sl_tasks_submitted.fetch_add(1, std::memory_order_seq_cst);
     return true;
 }
 
@@ -616,15 +604,8 @@ submit_to_task_group(kfd::signal_less_hub_t::proven& proven)
     // payload is restored intact and the caller defers it -- packaging it after a
     // refusable call would strand a moved-from payload and never retire its id.
     auto _held = std::make_shared<kfd::signal_less_hub_t::proven>(std::move(proven));
-    if(!submit_inline_async(
-           [_held]() {
-               // D5: advance `completed` exactly once even if the client callback
-               // throws -- armed as the FIRST statement, before the completion runs.
-               auto _done = common::scope_destructor{
-                   []() { g_inline_sl_tasks_completed.fetch_add(1, std::memory_order_seq_cst); }};
-               complete_signal_less_dispatch(std::move(*_held));
-           },
-           /*refuse_during_fini=*/true))
+    if(!submit_inline_async([_held]() { complete_signal_less_dispatch(std::move(*_held)); },
+                            /*refuse_during_fini=*/true))
     {
         proven = std::move(*_held);
         return false;
@@ -1776,18 +1757,6 @@ void
 join_signal_less_tasks()
 {
     hsa::queue_interposition::interposition_sync();
-}
-
-uint64_t
-inline_sl_tasks_submitted()
-{
-    return hsa::queue_interposition::g_inline_sl_tasks_submitted.load(std::memory_order_seq_cst);
-}
-
-uint64_t
-inline_sl_tasks_completed()
-{
-    return hsa::queue_interposition::g_inline_sl_tasks_completed.load(std::memory_order_seq_cst);
 }
 }  // namespace kfd
 }  // namespace rocprofiler

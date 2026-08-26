@@ -25,7 +25,6 @@
 #include "lib/common/environment.hpp"
 #include "lib/common/logging.hpp"
 #include "lib/common/static_object.hpp"
-#include "lib/rocprofiler-sdk/internal_threading.hpp"
 #include "lib/rocprofiler-sdk/kfd/env_parse.hpp"
 #include "lib/rocprofiler-sdk/kfd/kfd_correlation.hpp"
 #include "lib/rocprofiler-sdk/kfd/kfd_reader.hpp"
@@ -176,8 +175,6 @@ signal_less_counter_name(signal_less_counter which)
         case signal_less_counter::finalizer_no_timing: return "no-timing";
         case signal_less_counter::register_refused: return "register-refused";
         case signal_less_counter::cap_evicted: return "cap-evicted";
-        case signal_less_counter::unload_neutralized: return "unload-neutralized";
-        case signal_less_counter::unload_quiesce_timeout: return "unload-quiesce-timeout";
         case signal_less_counter::kCount: break;
     }
     return "?";
@@ -323,23 +320,6 @@ quiesce_budget_ns()
         const long     _ms =
             env_long_in_range("ROCPROFILER_KFD_DISPATCH_LOG_QUIESCE_MS", 0, 60'000).value_or(_dflt_ms);
         ROCP_INFO << "KFD dispatch-log: reader-quiesce budget = " << _ms << " ms";
-        return static_cast<uint64_t>(_ms) * 1'000'000ull;
-    }();
-    return _v;
-}
-
-// D5 step 1: bounded wait for a code object's own pre-unload kernels. Sized well
-// below close_drain_budget_ns (this sits on the app thread inside hipModuleUnload
-// and can recur per run); exceeding it costs records, never correctness.
-uint64_t
-co_unload_wait_budget_ns()
-{
-    static const uint64_t _v = []() {
-        constexpr long _dflt_ms = 50;
-        const long     _ms =
-            env_long_in_range("ROCPROFILER_KFD_DISPATCH_LOG_CO_UNLOAD_WAIT_MS", 0, 60'000)
-                .value_or(_dflt_ms);
-        ROCP_INFO << "KFD dispatch-log: code-object unload wait budget = " << _ms << " ms";
         return static_cast<uint64_t>(_ms) * 1'000'000ull;
     }();
     return _v;
@@ -512,77 +492,6 @@ signal_less_fence_completions()
     // the gate stops further submissions but not already-queued ones.
     flush_deferred_completions();
     join_signal_less_tasks();
-}
-
-void
-signal_less_code_object_unload_sweep()
-{
-    if(g_child_stale.load(std::memory_order_acquire)) return;
-    if(!signal_less_feature_enabled()) return;
-
-    // Fork-stale bypass FIRST: a child inherits the parent's submitted>completed
-    // deficit but none of the inline workers to discharge it, so steps 1/3/4 would
-    // burn budgets or spin forever. Skip ONLY the sweep -- the caller still runs the
-    // unload callbacks (step 5). D4/D6: a child submits nothing and defers all.
-    if(!internal_threading::fork_stale())
-    {
-        // Step 0: freeze the at-risk set as {seq < S}. Dispatches registered after
-        // this are untouched, so a busy multi-queue process still emits their records.
-        const uint64_t _S = signal_less_hub().current_seq();
-
-        // Step 1: bounded wait for all process-wide dispatches registered before this
-        // unload (seq < S). The hub carries no code-object back-pointer, so the frozen
-        // set is process-wide, not only this code object's.
-        const uint64_t _deadline = kfd::steady_now_ns() + co_unload_wait_budget_ns();
-        while(signal_less_hub().pending_count_below(_S) != 0)
-        {
-            if(kfd::steady_now_ns() >= _deadline) break;
-            std::this_thread::sleep_for(std::chrono::microseconds{200});
-        }
-
-        // Step 2: neutralize whatever is still pending in the frozen set. Hub stays
-        // running. INV-L1: latch losses before finalize can observe the ledgered ids.
-        auto _loss = signal_less_hub().leak_below_seq(_S);
-        if(_loss.second.dispatches > 0)
-        {
-            note_signal_less_losses();
-            note_signal_less(signal_less_counter::unload_neutralized, _loss.second.dispatches);
-            // Rate-limited: repeated hipModuleUnload must not flood the log; the
-            // cumulative count is in the census (unload-neutralized).
-            static auto _warned = std::atomic<int>{0};
-            if(_warned.fetch_add(1, std::memory_order_relaxed) < 10)
-                ROCP_WARNING << fmt::format(
-                    "KFD dispatch-log: code-object unload neutralized {} still-pending dispatch(es) "
-                    "across {} correlation id(s); they emit no record.",
-                    _loss.second.dispatches,
-                    _loss.second.correlation_ids);
-        }
-
-        // Step 3: ONE best-effort quiesce to sweep provens already in the reader
-        // pipeline. Warn+proceed on timeout -- NO abandon/disable/drain (that is the
-        // terminal fence's job, not routine unload). Snapshot C then T AFTER it
-        // returns, in that order: C-first can only over-state the deficit (safe).
-        if(!wait_for_reader_quiesce(quiesce_budget_ns()))
-        {
-            note_signal_less(signal_less_counter::unload_quiesce_timeout);
-            // Rate-limited: the cumulative count is in the census (unload-quiesce-timeout).
-            static auto _warned = std::atomic<int>{0};
-            if(_warned.fetch_add(1, std::memory_order_relaxed) < 10)
-                ROCP_WARNING << "KFD dispatch-log: code-object unload reader quiesce timed out; "
-                                "a pre-unload completion may run after this returns.";
-        }
-        const uint64_t _C = inline_sl_tasks_completed();
-        const uint64_t _T = inline_sl_tasks_submitted();
-
-        // Step 4: finalize deferred provens in place, then wait for the T counted
-        // inline completions. A counting fence, not a set fence (residual 3): the
-        // outstanding bound is saturating_sub(T, C) + 1 (one submitter thread).
-        flush_deferred_completions();
-        while(inline_sl_tasks_completed() < _T)
-            std::this_thread::sleep_for(std::chrono::microseconds{200});
-        (void) _C;  // C is the snapshot for the residual-3 bound, surfaced by tests
-    }
-    // Step 5: the caller runs the unload callbacks / invalidates metadata next.
 }
 }  // namespace kfd
 }  // namespace rocprofiler

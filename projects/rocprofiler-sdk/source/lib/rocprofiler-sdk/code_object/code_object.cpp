@@ -1266,13 +1266,10 @@ shutdown(hsa_executable_t executable)
 
     auto _unloaded = code_object::get_unloaded_code_objects(executable);
 
-    // Code-object unload callbacks often invalidate tool-side kernel symbol metadata. Sweep the
-    // signal-less completion pipeline first so pending dispatch records are delivered while that
-    // metadata is still valid. D5 contract (1): this is a bounded SWEEP scoped to the dispatches
-    // registered before this unload, NOT the fail-closed fence -- a long-running kernel on a busy
-    // process must not permanently disable signal-less. It counts inline completions rather than
-    // joining the whole pool (interposition_sync() has no deadline). No-op with signal-less off.
-    ::rocprofiler::kfd::signal_less_code_object_unload_sweep();
+    // No signal-less-specific hook at code-object unload: a late signal-less completion
+    // is memory-safe (the payload carries copies, no code-object-owned pointer is
+    // dereferenced), so the only residual is a tool-semantic/buffered-tracing
+    // inconsistency, which is explicitly acceptable per the success criterion.
 
     constexpr auto CODE_OBJECT_KIND = ROCPROFILER_CALLBACK_TRACING_CODE_OBJECT;
     constexpr auto CODE_OBJECT_LOAD = ROCPROFILER_CODE_OBJECT_LOAD;

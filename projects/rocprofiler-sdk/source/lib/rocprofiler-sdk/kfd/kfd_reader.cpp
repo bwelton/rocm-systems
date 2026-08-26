@@ -695,7 +695,18 @@ void
 stop_reader()
 {
     auto& st = state();
-    if(!st.running.load(std::memory_order_acquire)) return;
+
+    // setup_mu is taken BEFORE reading running: reading it first (as before) is a
+    // no-op that misses a concurrent establish_session() mid-arm before it publishes
+    // running=true, which would then create reader threads and publish a session
+    // after teardown. establish_session() re-checks get_fini_status() and
+    // reader_unavailable UNDER this same lock, so latching reader_unavailable here
+    // makes the in-flight arm refuse. The whole terminating sequence runs in this one
+    // critical section; setup_mu is a leaf (no worker thread acquires it), so holding
+    // it across the joins cannot deadlock. stop+wake precede the joins so the join is
+    // bounded rather than hanging while holding setup_mu.
+    auto _lk = std::lock_guard<std::mutex>{st.setup_mu};
+    if(!st.running.load(std::memory_order_relaxed)) return;
 
     // Latch unavailable before the join so no dispatch can acquire a correlation
     // key against a reader that is on its way out (cleared again below only on a
@@ -706,7 +717,8 @@ stop_reader()
     if(_wake >= 0)
     {
         uint64_t one = 1;
-        // Best-effort wake; a failed write only costs one poll interval.
+        // Best-effort wake BEFORE any join, so the reader observes stop and exits
+        // rather than the join hanging while setup_mu is held.
         [[maybe_unused]] auto _rc = ::write(_wake, &one, sizeof(one));
     }
     if(st.thread.joinable()) st.thread.join();
@@ -714,32 +726,21 @@ stop_reader()
     // only shrink. The processor then drains what is left and exits.
     if(st.processor_thread.joinable()) st.processor_thread.join();
 
-    // Teardown takes setup_mu to serialize against a concurrent establish_session()/
-    // setup_session(). Reader teardown now runs BEFORE queue_controller_fini, so an
-    // interceptor thread can still be inside establish_session() when we get here --
-    // the old "queue interception torn down first, so nobody is in setup" assumption
-    // no longer holds. The reader/processor threads are already stopped+joined above;
-    // setup_mu makes the session-array teardown and the establish_session() start
-    // path mutually exclusive. establish_session() re-checks get_fini_status() and
-    // reader_unavailable UNDER setup_mu, so a racing dispatch either finished its
-    // setup before us (torn down here) or refuses after us.
+    const size_t _n = st.session_count.load(std::memory_order_acquire);
+    for(size_t i = 0; i < _n; ++i)
     {
-        auto         _lk = std::lock_guard<std::mutex>{st.setup_mu};
-        const size_t _n  = st.session_count.load(std::memory_order_acquire);
-        for(size_t i = 0; i < _n; ++i)
-        {
-            st.sessions[i].ready.store(false, std::memory_order_release);
-            teardown_session(&st.sessions[i]);
-        }
-        st.session_count.store(0, std::memory_order_release);
-        st.any_session_ready.store(false, std::memory_order_release);
-        // Finalize-path stop: leave reader_unavailable LATCHED so a dispatch that
-        // slipped past establish_session()'s pre-lock checks cannot re-arm the reader
-        // under setup_mu after us. A non-finalize stop (a client detach that may
-        // re-attach) clears it so a later establish_session() can restart the reader.
-        if(registration::get_fini_status() == 0)
-            st.reader_unavailable.store(false, std::memory_order_release);
+        st.sessions[i].ready.store(false, std::memory_order_release);
+        teardown_session(&st.sessions[i]);
     }
+    st.session_count.store(0, std::memory_order_release);
+    st.any_session_ready.store(false, std::memory_order_release);
+    // Finalize-path stop: leave reader_unavailable LATCHED so a dispatch that
+    // slipped past establish_session()'s pre-lock checks cannot re-arm the reader
+    // under setup_mu after us. A non-finalize stop (a client detach that may
+    // re-attach) clears it so a later establish_session() can restart the reader.
+    if(registration::get_fini_status() == 0)
+        st.reader_unavailable.store(false, std::memory_order_release);
+
     if(st.kfd_fd >= 0)
     {
         ::close(st.kfd_fd);

@@ -138,7 +138,8 @@ register_win(hub_t& hub, correlation_key key, window_ptr window, uint64_t corr_i
 {
     auto batch = std::vector<hub_t::registration>{};
     batch.emplace_back(reg_of(key, std::move(window), corr_id));
-    return hub.register_batch(std::move(batch));
+    auto evicted = std::vector<hub_t::leaked>{};
+    return hub.register_batch(std::move(batch), evicted);
 }
 
 std::optional<hub_t::proven>
@@ -257,7 +258,8 @@ TEST(DispatchHub, admissibility_and_batch_atomicity)
         auto batch = std::vector<hub_t::registration>{};
         batch.emplace_back(reg_of(key_of(4, 10), mk_window(4, 100)));
         batch.emplace_back(reg_of(key_of(4, 2), mk_window(4, 100)));  // collides (open)
-        EXPECT_FALSE(hub.register_batch(std::move(batch)));
+        auto evicted = std::vector<hub_t::leaked>{};
+        EXPECT_FALSE(hub.register_batch(std::move(batch), evicted));
         EXPECT_EQ(hub.pending_count(), 1u) << "no partial registration";
     }
     {  // a duplicate key within one batch is rejected.
@@ -265,7 +267,8 @@ TEST(DispatchHub, admissibility_and_batch_atomicity)
         auto batch = std::vector<hub_t::registration>{};
         batch.emplace_back(reg_of(key_of(4, 1), mk_window(4, 100)));
         batch.emplace_back(reg_of(key_of(4, 1), mk_window(4, 100)));
-        EXPECT_FALSE(hub.register_batch(std::move(batch)));
+        auto evicted = std::vector<hub_t::leaked>{};
+        EXPECT_FALSE(hub.register_batch(std::move(batch), evicted));
         EXPECT_EQ(hub.pending_count(), 0u);
     }
     {  // quarantine refuses every future registration and is permanent.
@@ -300,7 +303,8 @@ TEST(DispatchHub, gc_closed_windows)
         auto batch = std::vector<hub_t::registration>{};
         batch.emplace_back(reg_of(key_of(5, 1), w, /*corr_id=*/11));
         batch.emplace_back(reg_of(key_of(5, 2), w, /*corr_id=*/12));
-        ASSERT_TRUE(hub.register_batch(std::move(batch)));
+        auto evicted = std::vector<hub_t::leaked>{};
+        ASSERT_TRUE(hub.register_batch(std::move(batch), evicted));
     }
     w->gc_deadline_ns = 1000;
     w->t_close.store(200, std::memory_order_release);
@@ -374,7 +378,8 @@ TEST(DispatchHub, recycle_maps_each_start_to_its_own_window)
     {
         auto batch = std::vector<hub_t::registration>{};
         batch.emplace_back(reg_of(K, mk_window(5, 100, 200), /*corr_id=*/10, /*payload_id=*/1));
-        ASSERT_TRUE(hub.register_batch(std::move(batch)));
+        auto evicted = std::vector<hub_t::leaked>{};
+        ASSERT_TRUE(hub.register_batch(std::move(batch), evicted));
     }
     {
         auto batch = std::vector<hub_t::registration>{};
@@ -382,7 +387,8 @@ TEST(DispatchHub, recycle_maps_each_start_to_its_own_window)
                                   mk_window(5, 200, kWindowOpen, /*first=*/false),
                                   /*corr_id=*/20,
                                   /*payload_id=*/2));
-        ASSERT_TRUE(hub.register_batch(std::move(batch)));
+        auto evicted = std::vector<hub_t::leaked>{};
+        ASSERT_TRUE(hub.register_batch(std::move(batch), evicted));
     }
     EXPECT_EQ(hub.pending_count(), 2u) << "both recycled owners live at once";
 
